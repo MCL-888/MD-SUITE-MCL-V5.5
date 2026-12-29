@@ -21,16 +21,14 @@ export default function App() {
     <>
       {/* ==================== 1. LOGIN / ACTIVATION GATE ==================== */}
       <div id="loginGate" className="login-wrap hidden">
-        <div className="login-col">
+        <div id="loginCol" className="login-col">
           <div className="hero-navy">
             <div className="md-badge hero-logo">MD</div>
             <div style={{flex: 1, minWidth: 0}}>
-              <div className="head-font" style={{fontSize: '22px', fontWeight: 800, letterSpacing: '.5px'}}>
+              <div className="head-font" style={{fontSize: '21px', fontWeight: 800, letterSpacing: '.4px'}}>
                 MD SUITE MCL V5.5
               </div>
-              <div style={{fontSize: '12.5px', color: '#93C5FD', fontWeight: 500}}>
-                Refacciones MD · Acceso y Activación Local
-              </div>
+              <div className="hero-sub">Refacciones MD · Acceso y Activación Local</div>
             </div>
             <PWAInstallButton compact />
             <button
@@ -88,7 +86,7 @@ export default function App() {
             <button
               type="button"
               className="btn btn-pri"
-              style={{width: '100%', marginBottom: '8px'}}
+              style={{width: '100%', marginBottom: '10px'}}
               onClick={() => w().submitLogin?.()}
             >
               Entrar a MD SUITE MCL V5.5
@@ -106,51 +104,44 @@ export default function App() {
           {/* Initial Activation Card */}
           <div id="loginActivateCard" className="card cyan hidden">
             <div className="sec-head">
-              <h2 className="sec-title">1. Registro y Activación Inicial</h2>
+              <h2 className="sec-title">Registro y Activación Inicial</h2>
               <span className="badge b-info">1.ª vez</span>
             </div>
-            <p style={{fontSize: '12.5px', color: 'var(--muted)', margin: '0 0 10px 0'}}>
-              Completa tu Nombre completo, Correo electrónico y Usuario. Solicita tu llave al 9616996331 o correo
-              alberto.macalb@gmail.com y luego ingrésala aquí junto con tu PIN.
+            <p style={{fontSize: '12px', color: 'var(--muted)', margin: '0 0 8px 0', lineHeight: 1.4}}>
+              Completa tus datos, solicita tu llave al 9616996331 o alberto.macalb@gmail.com e ingrésala con tu PIN.
             </p>
 
-            <label className="field-lbl">Nombre completo</label>
-            <input
-              id="actFullName"
-              className="inp"
-              type="text"
-              placeholder="Ej. Juan Pérez López"
-              style={{marginBottom: '8px'}}
-            />
+            <div className="act-step-divider">Paso 1 · Datos y solicitud de llave</div>
 
-            <label className="field-lbl">Correo electrónico</label>
-            <input
-              id="actEmail"
-              className="inp"
-              type="email"
-              placeholder="correo@ejemplo.com"
-              style={{marginBottom: '8px'}}
-            />
+            <div className="act-grid-2">
+              <div>
+                <label className="field-lbl">Nombre completo</label>
+                <input id="actFullName" className="inp" type="text" placeholder="Ej. Juan Pérez López" />
+              </div>
+              <div>
+                <label className="field-lbl">Correo electrónico</label>
+                <input id="actEmail" className="inp" type="email" placeholder="correo@ejemplo.com" />
+              </div>
+            </div>
 
-            <label className="field-lbl">Usuario (código o identificador)</label>
-            <input
-              id="actUsername"
-              className="inp"
-              type="text"
-              placeholder="Ej. MDUS-001"
-              style={{marginBottom: '8px'}}
-            />
+            <div className="act-grid-2">
+              <div>
+                <label className="field-lbl">Usuario (código o identificador)</label>
+                <input id="actUsername" className="inp" type="text" placeholder="Ej. MDUS-001" />
+              </div>
+              <div>
+                <label className="field-lbl">Asesor asignado (Avance Diario)</label>
+                <input
+                  id="actAdvisor"
+                  className="inp"
+                  type="text"
+                  placeholder="Ej. ALBERTO, ERICK..."
+                  style={{textTransform: 'uppercase'}}
+                />
+              </div>
+            </div>
 
-            <label className="field-lbl">Asesor asignado (como aparece en Avance Diario)</label>
-            <input
-              id="actAdvisor"
-              className="inp"
-              type="text"
-              placeholder="Ej. ALBERTO, ERICK, LIDIA..."
-              style={{marginBottom: '8px', textTransform: 'uppercase'}}
-            />
-
-            <div className="grid-2" style={{marginBottom: '10px'}}>
+            <div className="grid-2" style={{marginBottom: '6px'}}>
               <button type="button" className="btn btn-green btn-sm" onClick={() => w().shareActivationRequest?.()}>
                 📤 Compartir Solicitud
               </button>
@@ -158,6 +149,8 @@ export default function App() {
                 ✉️ Solicitar Correo
               </button>
             </div>
+
+            <div className="act-step-divider">Paso 2 · Ingresa tu llave y crea tu PIN</div>
 
             <label className="field-lbl">Llave de activación</label>
             <input
@@ -168,35 +161,55 @@ export default function App() {
               style={{marginBottom: '8px', textTransform: 'uppercase'}}
             />
 
-            <div className="grid-2" style={{marginBottom: '12px'}}>
+            <div className="act-grid-2" style={{marginBottom: '12px'}}>
               <div>
                 <label className="field-lbl">Crea tu PIN</label>
-                <input
-                  id="actPin1"
-                  className="inp"
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={8}
-                  placeholder="4-8 dígitos"
-                />
+                <div className="row-gap">
+                  <input
+                    id="actPin1"
+                    className="inp"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    placeholder="4-8 dígitos"
+                  />
+                  <button
+                    className="btn btn-sec btn-sm"
+                    style={{flex: '0 0 auto', minHeight: '42px'}}
+                    type="button"
+                    onClick={() => w().togglePinVis?.('actPin1')}
+                  >
+                    👁️
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="field-lbl">Confirmar PIN</label>
-                <input
-                  id="actPin2"
-                  className="inp"
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={8}
-                  placeholder="Confirmar"
-                />
+                <div className="row-gap">
+                  <input
+                    id="actPin2"
+                    className="inp"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    placeholder="Confirmar"
+                  />
+                  <button
+                    className="btn btn-sec btn-sm"
+                    style={{flex: '0 0 auto', minHeight: '42px'}}
+                    type="button"
+                    onClick={() => w().togglePinVis?.('actPin2')}
+                  >
+                    👁️
+                  </button>
+                </div>
               </div>
             </div>
 
             <button
               type="button"
               className="btn btn-pri"
-              style={{width: '100%', marginBottom: '8px'}}
+              style={{width: '100%', marginBottom: '10px'}}
               onClick={() => w().completeActivation?.()}
             >
               🔑 Activar Aplicación y Guardar PIN
@@ -289,6 +302,19 @@ export default function App() {
         </div>
 
         <nav id="navBar" className="nav-bar"></nav>
+        <button
+          type="button"
+          id="scrollTopBtn"
+          className="scroll-top-btn hidden no-print"
+          title="Volver arriba"
+          aria-label="Volver arriba"
+          onClick={() => {
+            const tc = document.getElementById('tabContent');
+            if (tc) tc.scrollTo({top: 0, behavior: 'smooth'});
+          }}
+        >
+          ↑
+        </button>
       </div>
 
       {/* ==================== 3. MODALS & TOAST ==================== */}

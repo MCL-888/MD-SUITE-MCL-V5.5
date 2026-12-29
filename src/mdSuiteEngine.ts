@@ -1734,11 +1734,12 @@ export function initMdSuite() {
     }
   }
   function switchLoginView(showActivate: boolean) {
+    document.getElementById('loginCol')?.classList.toggle('wide-act', showActivate);
     document.getElementById('loginSignInCard')?.classList.toggle('hidden', showActivate);
     document.getElementById('loginActivateCard')?.classList.toggle('hidden', !showActivate);
     if (showActivate) {
       const uEl = document.getElementById('actUsername') as HTMLInputElement | null;
-      if (uEl && !uEl.value) uEl.value = `MDUS-${String(State.mdusSeq).padStart(3, '0')}`;
+      if (uEl) uEl.placeholder = `Ej. MDUS-${String(State.mdusSeq).padStart(3, '0')}`;
     }
   }
   function togglePinVis(id: string) {
@@ -12046,6 +12047,8 @@ async function copyTxt(){
       'scroll',
       () => {
         _lastTabScrollTop = tabContentEl.scrollTop;
+        const stBtn = document.getElementById('scrollTopBtn');
+        if (stBtn) stBtn.classList.toggle('hidden', tabContentEl.scrollTop < 360);
         scheduleWorkspaceSave(400);
       },
       {passive: true},
