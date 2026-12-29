@@ -30,11 +30,24 @@ export type NotificationPermissionState = 'granted' | 'denied' | 'default' | 'un
 interface LocalNotificationsPluginLike {
   checkPermissions(): Promise<{display?: string}>;
   requestPermissions(): Promise<{display?: string}>;
+  createChannel?(options: {
+    id: string;
+    name: string;
+    description?: string;
+    importance?: number;
+    visibility?: number;
+    vibration?: boolean;
+  }): Promise<void>;
+  addListener?(
+    eventName: 'localNotificationActionPerformed',
+    listenerFunc: (event: {notification?: {extra?: Record<string, any>}}) => void,
+  ): Promise<{remove: () => Promise<void>}>;
   schedule(options: {
     notifications: Array<{
       id: number;
       title: string;
       body: string;
+      channelId?: string;
       schedule?: {at: Date; allowWhileIdle?: boolean};
       extra?: Record<string, any>;
     }>;
@@ -45,43 +58,13 @@ interface LocalNotificationsPluginLike {
 
 const LocalNotifications = registerPlugin<LocalNotificationsPluginLike>('LocalNotifications');
 
-const mxHolidayCache = new Map<number, Set<string>>();
+export const NOTIF_CHANNEL_ROUTINE = 'md_rutina';
+export const NOTIF_CHANNEL_URGENT = 'md_urgente';
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
-function nthMondayISO(year: number, month0: number, nth: number): string {
-  const first = new Date(year, month0, 1);
-  const offset = (8 - first.getDay()) % 7;
-  const day = 1 + offset + (nth - 1) * 7;
-  return `${year}-${pad2(month0 + 1)}-${pad2(day)}`;
-}
-
-export function getMexicoOfficialHolidays(year: number): Set<string> {
-  const cached = mxHolidayCache.get(year);
-  if (cached) return cached;
-  const s = new Set<string>([
-    `${year}-01-01`, // Año Nuevo
-    nthMondayISO(year, 1, 1), // Constitución
-    nthMondayISO(year, 2, 3), // Benito Juárez
-    `${year}-05-01`, // Día del Trabajo
-    `${year}-09-16`, // Independencia
-    nthMondayISO(year, 10, 3), // Revolución
-    `${year}-12-25`, // Navidad
-  ]);
-  if (year >= 2024 && (year - 2024) % 6 === 0) {
-    s.add(`${year}-10-01`); // Transmisión del Poder Ejecutivo Federal
-  }
-  mxHolidayCache.set(year, s);
-  return s;
-}
-
+/** Días hábiles estrictamente de lunes a viernes (sin excluir días festivos). */
 export function isMxBusinessDay(date: Date = new Date()): boolean {
   const dow = date.getDay(); // 0=Dom .. 6=Sáb
-  if (dow < 1 || dow > 5) return false;
-  const iso = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-  return !getMexicoOfficialHolidays(date.getFullYear()).has(iso);
+  return dow >= 1 && dow <= 5;
 }
 
 export function getUpcomingBusinessDaySlots(hour: number, minute: number, count = 10): Date[] {
@@ -92,7 +75,7 @@ export function getUpcomingBusinessDaySlots(hour: number, minute: number, count 
     cursor.setDate(cursor.getDate() + 1);
   }
   let guard = 0;
-  while (slots.length < count && guard < 90) {
+  while (slots.length < count && guard < 60) {
     guard++;
     if (isMxBusinessDay(cursor)) {
       slots.push(new Date(cursor.getTime()));
@@ -161,6 +144,50 @@ export function isAndroidNative(): boolean {
   }
 }
 
+let _channelsInitialized = false;
+export async function ensureAndroidNotificationChannels(): Promise<void> {
+  if (!isAndroidNative() || _channelsInitialized) return;
+  if (typeof LocalNotifications.createChannel !== 'function') return;
+  _channelsInitialized = true;
+  try {
+    await LocalNotifications.createChannel({
+      id: NOTIF_CHANNEL_ROUTINE,
+      name: 'Recordatorios diarios (L–V)',
+      description: 'Sincronización matutina, clientes sin compra y envío de guías.',
+      importance: 3,
+      visibility: 1,
+      vibration: true,
+    });
+    await LocalNotifications.createChannel({
+      id: NOTIF_CHANNEL_URGENT,
+      name: 'Alertas prioritarias',
+      description: 'Tareas vencidas, entregas +48h sin pago y SLA de Finanzas.',
+      importance: 4,
+      visibility: 1,
+      vibration: true,
+    });
+  } catch {
+    _channelsInitialized = false;
+  }
+}
+
+let _clickListenerBound = false;
+export function registerAndroidNotificationClickHandler(onTap: (extra: Record<string, any>) => void): void {
+  if (!isAndroidNative() || _clickListenerBound) return;
+  if (typeof LocalNotifications.addListener !== 'function') return;
+  _clickListenerBound = true;
+  try {
+    void LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+      const extra = event?.notification?.extra;
+      if (extra && typeof extra === 'object') {
+        onTap(extra);
+      }
+    });
+  } catch {
+    _clickListenerBound = false;
+  }
+}
+
 export async function getNotificationPermissionState(): Promise<NotificationPermissionState> {
   if (isAndroidNative()) {
     try {
@@ -205,12 +232,15 @@ export async function sendSystemNotification(payload: {
   body: string;
   tag?: string;
   tab?: string;
+  action?: string;
+  urgent?: boolean;
 }): Promise<boolean> {
   const perm = await getNotificationPermissionState();
   if (perm !== 'granted') return false;
 
   if (isAndroidNative()) {
     try {
+      await ensureAndroidNotificationChannels();
       const id = 9000 + (Math.floor(Date.now() / 1000) % 900);
       await LocalNotifications.schedule({
         notifications: [
@@ -218,8 +248,9 @@ export async function sendSystemNotification(payload: {
             id,
             title: payload.title,
             body: payload.body,
+            channelId: payload.urgent ? NOTIF_CHANNEL_URGENT : NOTIF_CHANNEL_ROUTINE,
             schedule: {at: new Date(Date.now() + 1000), allowWhileIdle: true},
-            extra: {tab: payload.tab || 'asesor'},
+            extra: {tab: payload.tab || 'asesor', action: payload.action || ''},
           },
         ],
       });
@@ -267,6 +298,7 @@ const SCHEDULED_IDS_BASE = {
   sync9am: 3000,
   noPurchase10am: 1000,
   guides6pm: 2000,
+  tasks845am: 4000,
 };
 
 export async function scheduleAndroidBusinessNotifications(options: {
@@ -274,15 +306,20 @@ export async function scheduleAndroidBusinessNotifications(options: {
   noPurchaseCount: number;
   todayGuidesCount: number;
   pendingGuidesCount: number;
+  tasksOverdueCount?: number;
+  tasksTodayCount?: number;
 }): Promise<boolean> {
   if (!isAndroidNative()) return false;
   try {
+    await ensureAndroidNotificationChannels();
+
     // Cancel previously scheduled recurring business-day notifications
     const toCancel: Array<{id: number}> = [];
     for (let i = 0; i < 12; i++) {
       toCancel.push({id: SCHEDULED_IDS_BASE.noPurchase10am + i});
       toCancel.push({id: SCHEDULED_IDS_BASE.guides6pm + i});
       toCancel.push({id: SCHEDULED_IDS_BASE.sync9am + i});
+      toCancel.push({id: SCHEDULED_IDS_BASE.tasks845am + i});
     }
     try {
       await LocalNotifications.cancel({notifications: toCancel});
@@ -298,9 +335,34 @@ export async function scheduleAndroidBusinessNotifications(options: {
       id: number;
       title: string;
       body: string;
+      channelId: string;
       schedule: {at: Date; allowWhileIdle: boolean};
       extra: Record<string, any>;
     }> = [];
+
+    const tasksOverdue = Number(options.tasksOverdueCount || 0);
+    const tasksToday = Number(options.tasksTodayCount || 0);
+
+    if (options.prefs.tasksDue) {
+      const slots845 = getUpcomingBusinessDaySlots(8, 45, 10);
+      const firstBody =
+        tasksOverdue > 0
+          ? `Tienes ${tasksOverdue} tarea${tasksOverdue === 1 ? '' : 's'} vencida${tasksOverdue === 1 ? '' : 's'} y ${tasksToday} para hoy. Toca para abrir Jornada.`
+          : tasksToday > 0
+            ? `Tienes ${tasksToday} actividad${tasksToday === 1 ? '' : 'es'} programada${tasksToday === 1 ? '' : 's'} para hoy en tu Jornada.`
+            : 'Revisa tu Jornada de Hoy en Asesor para dar seguimiento a clientes y pendientes.';
+      slots845.forEach((dt, idx) => {
+        const isFirst = idx === 0;
+        notifications.push({
+          id: SCHEDULED_IDS_BASE.tasks845am + idx,
+          title: isFirst && tasksOverdue > 0 ? '🔥 MD SUITE · Tareas pendientes (8:45 a.m.)' : '🗓️ MD SUITE · Jornada de Hoy (8:45 a.m.)',
+          body: isFirst ? firstBody : 'Revisa tus actividades y seguimientos pendientes del día en Asesor → Jornada.',
+          channelId: isFirst && tasksOverdue > 0 ? NOTIF_CHANNEL_URGENT : NOTIF_CHANNEL_ROUTINE,
+          schedule: {at: dt, allowWhileIdle: true},
+          extra: {tab: 'asesor', action: 'ASESOR_JORNADA'},
+        });
+      });
+    }
 
     if (options.prefs.sync9am) {
       const slots9 = getUpcomingBusinessDaySlots(9, 0, 10);
@@ -309,15 +371,16 @@ export async function scheduleAndroidBusinessNotifications(options: {
           id: SCHEDULED_IDS_BASE.sync9am + idx,
           title: 'MD SUITE · Revisión 9:00 a.m.',
           body: 'Abre la app para verificar tus cargas automáticas actualizadas de hoy.',
+          channelId: NOTIF_CHANNEL_ROUTINE,
           schedule: {at: dt, allowWhileIdle: true},
-          extra: {tab: 'cargas'},
+          extra: {tab: 'cargas', action: ''},
         });
       });
     }
 
     if (options.prefs.noPurchase10am) {
       const slots10 = getUpcomingBusinessDaySlots(10, 0, 10);
-      const body10 =
+      const firstBody10 =
         options.noPurchaseCount > 0
           ? `Tienes ${options.noPurchaseCount} cliente${options.noPurchaseCount === 1 ? '' : 's'} sin compras registradas en el mes. Revisa tu seguimiento.`
           : 'Revisa en Ventas qué clientes aún no registran compras en el mes.';
@@ -325,16 +388,17 @@ export async function scheduleAndroidBusinessNotifications(options: {
         notifications.push({
           id: SCHEDULED_IDS_BASE.noPurchase10am + idx,
           title: 'MD SUITE · Clientes sin compras (10:00 a.m.)',
-          body: body10,
+          body: idx === 0 ? firstBody10 : 'Revisa en Ventas qué clientes de tu cartera aún no registran compras este mes.',
+          channelId: NOTIF_CHANNEL_ROUTINE,
           schedule: {at: dt, allowWhileIdle: true},
-          extra: {tab: 'ventas'},
+          extra: {tab: 'ventas', action: ''},
         });
       });
     }
 
     if (options.prefs.guides6pm) {
       const slots18 = getUpcomingBusinessDaySlots(18, 0, 10);
-      const body18 =
+      const firstBody18 =
         options.todayGuidesCount > 0
           ? `Recuerda enviar las ${options.todayGuidesCount} guía${options.todayGuidesCount === 1 ? '' : 's'} generada${options.todayGuidesCount === 1 ? '' : 's'} hoy a tus clientes.`
           : options.pendingGuidesCount > 0
@@ -344,9 +408,10 @@ export async function scheduleAndroidBusinessNotifications(options: {
         notifications.push({
           id: SCHEDULED_IDS_BASE.guides6pm + idx,
           title: 'MD SUITE · Enviar guías a clientes (6:00 p.m.)',
-          body: body18,
+          body: idx === 0 ? firstBody18 : 'Recuerda confirmar y enviar a tus clientes las guías de paquetería generadas hoy.',
+          channelId: NOTIF_CHANNEL_ROUTINE,
           schedule: {at: dt, allowWhileIdle: true},
-          extra: {tab: 'envios'},
+          extra: {tab: 'envios', action: ''},
         });
       });
     }

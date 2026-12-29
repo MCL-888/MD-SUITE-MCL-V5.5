@@ -17,8 +17,10 @@ import {
   sanitizeSpreadsheetCell,
   shareFileWithFallback,
   shareTextWithFallback,
+  syncAndroidClients360,
   syncAndroidExpressInventory,
   updateAndroidVentasWidget,
+  type Client360WidgetRow,
   type ShareDocPayload,
 } from './shareDocument';
 import {
@@ -74,6 +76,7 @@ import {
   isAndroidNative,
   isMxBusinessDay,
   markNotifFired,
+  registerAndroidNotificationClickHandler,
   requestNotificationPermission,
   saveNotifPrefs,
   scheduleAndroidBusinessNotifications,
@@ -1236,16 +1239,113 @@ export function initMdSuite() {
     }
     const pct = pctInt(totFac, totObj);
     const fmtWidgetMoney = (n: number) => '$' + Math.round(Number.isFinite(n) ? n : 0).toLocaleString('en-US');
+
+    const today = todayISO();
+    const liveTasks = (State.asesorTasks || []).filter((t: AsesorTask) => !t.deleted && t.status !== 'COMPLETADA' && t.status !== 'CANCELADA');
+    const overdueList = liveTasks.filter((t: AsesorTask) => classifyTaskForJornada(t, today) === 'OVERDUE');
+    const todayList = liveTasks.filter((t: AsesorTask) => classifyTaskForJornada(t, today) === 'TODAY');
+    const topTasks = [...overdueList, ...todayList]
+      .sort((a: AsesorTask, b: AsesorTask) => String(a.dueDate || '9999').localeCompare(String(b.dueDate || '9999')))
+      .slice(0, 3)
+      .map((t: AsesorTask) => {
+        const isOv = classifyTaskForJornada(t, today) === 'OVERDUE';
+        const who = t.linkType === 'CLIENTE' && t.clientName ? t.clientName : t.linkType === 'MOTODRIVE' ? 'Motodrive' : '';
+        return {
+          title: String(t.title || 'Tarea').slice(0, 52),
+          meta: `${isOv ? 'Vencida' : 'Hoy'}${who ? ` · ${who.slice(0, 22)}` : ''}`,
+          overdue: isOv,
+        };
+      });
+
+    let overdue48h = 0;
+    let pendingGuides = 0;
+    for (const r of (State.asesorLedger || []) as AsesorLedgerRow[]) {
+      if (isAsesorRowOverdue(r)) overdue48h++;
+      if (r.status === 'PAGADO' || r.status === 'PLAN_PISO') pendingGuides++;
+    }
+
     return {
       facturado: fmtWidgetMoney(totFac),
       objetivo: fmtWidgetMoney(totObj),
       avancePct: pct,
       reportDate: getVentasReportDate(),
+      tasksOverdue: overdueList.length,
+      tasksToday: todayList.length,
+      overdue48h,
+      pendingGuides,
+      topTasks,
     };
+  }
+  function buildClients360WidgetRows(): Client360WidgetRow[] {
+    const fmtW = (n: number) => '$' + Math.round(Number.isFinite(n) ? n : 0).toLocaleString('en-US');
+    const today = todayISO();
+    const salesByCli = new Map<string, {fac: number; obj: number}>();
+    for (const s of State.sales || []) {
+      const code = normalizeClientCode(s.clientCode);
+      if (!code) continue;
+      const cur = salesByCli.get(code) || {fac: 0, obj: 0};
+      cur.fac += Number(s.rTot || 0);
+      cur.obj += Number(s.oTot || 0);
+      salesByCli.set(code, cur);
+    }
+    const cobByCli = new Map<string, {amt: number; cnt: number}>();
+    for (const d of State.receivables || []) {
+      const code = normalizeClientCode(d.clientCode);
+      if (!code) continue;
+      const cur = cobByCli.get(code) || {amt: 0, cnt: 0};
+      cur.amt += Number(d.amount || 0);
+      cur.cnt += 1;
+      cobByCli.set(code, cur);
+    }
+    const envByCli = new Map<string, {ruta: number; tot: number}>();
+    for (const e of State.shipments || []) {
+      const code = normalizeClientCode(e.clientCode);
+      if (!code) continue;
+      const cur = envByCli.get(code) || {ruta: 0, tot: 0};
+      cur.tot += 1;
+      if (!/ENTREGAD/i.test(String(e.status || ''))) cur.ruta += 1;
+      envByCli.set(code, cur);
+    }
+    const taskByCli = new Map<string, {open: number; ov: number}>();
+    for (const t of (State.asesorTasks || []) as AsesorTask[]) {
+      if (t.deleted || t.linkType !== 'CLIENTE' || t.status === 'COMPLETADA' || t.status === 'CANCELADA') continue;
+      const code = normalizeClientCode(t.clientCode);
+      if (!code) continue;
+      const cur = taskByCli.get(code) || {open: 0, ov: 0};
+      cur.open += 1;
+      if (t.dueDate && t.dueDate < today) cur.ov += 1;
+      taskByCli.set(code, cur);
+    }
+
+    return getSortedClients().map((c: any): Client360WidgetRow => {
+      const code = normalizeClientCode(c.code);
+      const s = salesByCli.get(code);
+      const fac = s ? s.fac : Number(c.monthlyAvg || 0);
+      const obj = s ? s.obj : 0;
+      const cb = cobByCli.get(code) || {amt: 0, cnt: 0};
+      const ev = envByCli.get(code) || {ruta: 0, tot: 0};
+      const tk = taskByCli.get(code) || {open: 0, ov: 0};
+      const meta = [c.clientType || '', c.state || ''].filter(Boolean).join(' · ');
+      return [
+        code,
+        String(c.name || '').trim(),
+        meta,
+        fmtW(fac),
+        fmtW(obj),
+        pctInt(fac, obj),
+        fmtW(cb.amt),
+        cb.cnt,
+        ev.ruta,
+        ev.tot,
+        tk.open,
+        tk.ov,
+      ];
+    });
   }
   let _widgetSyncPending = false;
   let _lastExpInvRef: any = null;
   let _lastExpStamp = '';
+  let _lastCli360Sig = '';
   function syncAndroidWidget(forceExpress = false) {
     if (_widgetSyncPending) return;
     _widgetSyncPending = true;
@@ -1265,6 +1365,12 @@ export function initMdSuite() {
           ]);
         void syncAndroidExpressInventory(compactItems, curStamp);
       }
+      const cliSig = `${State.clients.length}|${State.sales.length}|${State.receivables.length}|${State.shipments.length}|${(State.asesorTasks || []).length}|${State.meta.venReportDate || ''}`;
+      if (forceExpress || _lastCli360Sig !== cliSig) {
+        _lastCli360Sig = cliSig;
+        const cStamp = String(State.meta.venReportDate || State.meta.cliUpdated || `${State.clients.length} clientes`);
+        void syncAndroidClients360(buildClients360WidgetRows(), cStamp);
+      }
     }, 60);
   }
   const VALID_WIDGET_TABS = new Set(['asesor', 'existencias', 'cobranza', 'envios', 'ventas', 'clientes', 'cargas']);
@@ -1272,6 +1378,7 @@ export function initMdSuite() {
     const act = await consumeAndroidWidgetAction();
     if (!act.tab || !VALID_WIDGET_TABS.has(act.tab) || !isSessionValid()) return;
     let changed = false;
+    let openNewTaskAfter = false;
     if (act.tab === 'existencias' && act.sub && ['CONSULTA', 'EXPRESS', 'LOTE', 'PUBLICO'].includes(act.sub)) {
       if (State.exSub !== act.sub) {
         State.exSub = act.sub;
@@ -1281,12 +1388,41 @@ export function initMdSuite() {
         State.exExpressQ = act.query;
         changed = true;
       }
+    } else if (act.tab === 'clientes' && act.sub === 'VISTA360') {
+      State.cliSub = 'VISTA360';
+      if (act.query) {
+        const cleanCode = normalizeClientCode(act.query);
+        if (cleanCode) {
+          State.cli360Code = cleanCode;
+          const prev = Array.isArray(State.cli360Recent) ? State.cli360Recent.filter((c: string) => c !== cleanCode) : [];
+          State.cli360Recent = [cleanCode, ...prev].slice(0, 6);
+        }
+      }
+      changed = true;
+    } else if (act.tab === 'asesor') {
+      if (act.sub === 'TAREAS' || act.sub === 'JORNADA') {
+        State.asesorSub = act.sub;
+        changed = true;
+      } else if (act.sub === 'NEW_TASK') {
+        State.asesorSub = 'JORNADA';
+        openNewTaskAfter = true;
+        changed = true;
+      }
+    } else if (act.tab === 'cobranza' && ['FILTRO', 'CORREO', 'CONTROL', 'ALERTAS'].includes(act.sub)) {
+      State.cobSub = act.sub;
+      changed = true;
+    } else if (act.tab === 'envios' && ['BUSQUEDA', 'ALERTAS'].includes(act.sub)) {
+      State.envSub = act.sub;
+      changed = true;
     }
     if (State.tab !== act.tab) {
       _pendingRestoreScrollTop = 0;
       selectTab(act.tab);
     } else if (changed) {
       renderTabContent();
+    }
+    if (openNewTaskAfter) {
+      setTimeout(() => openAsesorTaskModal('', 'JORNADA'), 120);
     }
   }
   function saveKey(lsKey: string, val: any): boolean {
@@ -6421,42 +6557,12 @@ async function copyTxt(){
   const FINANCE_SLA_HOURS = 24;
   const WAREHOUSE_OPTIMAL_HOURS = 24;
   const WAREHOUSE_ALERT_HOURS = 48;
-  const mxHolidayCache = new Map<number, Set<string>>();
 
-  function pad2(n: number): string {
-    return String(n).padStart(2, '0');
-  }
-  function nthMondayISO(year: number, month0: number, nth: number): string {
-    const first = new Date(year, month0, 1);
-    const offset = (8 - first.getDay()) % 7;
-    const day = 1 + offset + (nth - 1) * 7;
-    return `${year}-${pad2(month0 + 1)}-${pad2(day)}`;
-  }
-  function getMexicoOfficialHolidays(year: number): Set<string> {
-    const cached = mxHolidayCache.get(year);
-    if (cached) return cached;
-    const s = new Set<string>([
-      `${year}-01-01`, // Año Nuevo
-      nthMondayISO(year, 1, 1), // 1er lunes de febrero (Constitución)
-      nthMondayISO(year, 2, 3), // 3er lunes de marzo (Benito Juárez)
-      `${year}-05-01`, // Día del Trabajo
-      `${year}-09-16`, // Día de la Independencia
-      nthMondayISO(year, 10, 3), // 3er lunes de noviembre (Revolución)
-      `${year}-12-25`, // Navidad
-    ]);
-    if (year >= 2024 && (year - 2024) % 6 === 0) {
-      s.add(`${year}-10-01`); // Transmisión del Poder Ejecutivo Federal
-    }
-    mxHolidayCache.set(year, s);
-    return s;
-  }
   const _bizHoursCache = new Map<string, number>();
   function calcSingleDayBusinessMs(y: number, m: number, d: number, startMs: number, endMs: number, schedule: 'FINANCE' | 'WAREHOUSE'): number {
     const dt = new Date(y, m, d, 0, 0, 0, 0);
     const dow = dt.getDay();
     if (dow < 1 || dow > 5) return 0;
-    const iso = `${y}-${pad2(m + 1)}-${pad2(d)}`;
-    if (getMexicoOfficialHolidays(y).has(iso)) return 0;
     const endHour = schedule === 'WAREHOUSE' && dow === 5 ? 14 : 18;
     const winStart = new Date(y, m, d, 8, 0, 0, 0).getTime();
     const winEnd = new Date(y, m, d, endHour, 0, 0, 0).getTime();
@@ -6490,12 +6596,10 @@ async function copyTxt(){
       }
       resultHours = totalMs / 3600000;
     } else {
-      // Partial first day + partial last day
       let hrs =
         (calcSingleDayBusinessMs(sY, sM, sD, startMs, endMs, schedule) +
           calcSingleDayBusinessMs(eY, eM, eD, startMs, endMs, schedule)) /
         3600000;
-      // Interior full calendar days [startUtcDay + 1 .. endUtcDay - 1]
       const firstIntDay = startUtcDay + 1;
       const lastIntDay = Math.min(endUtcDay - 1, startUtcDay + 3659);
       const intDays = lastIntDay - firstIntDay + 1;
@@ -6503,30 +6607,12 @@ async function copyTxt(){
         const fullWeeks = Math.floor(intDays / 7);
         const remDays = intDays % 7;
         hrs += fullWeeks * (schedule === 'WAREHOUSE' ? 46 : 50);
-        // UTC day 0 (1970-01-01) was Thursday (dow=4)
         const firstDow = ((firstIntDay + 4) % 7 + 7) % 7;
         for (let i = 0; i < remDays; i++) {
           const dow = (firstDow + i) % 7;
           if (dow >= 1 && dow <= 5) {
             hrs += schedule === 'WAREHOUSE' && dow === 5 ? 6 : 10;
           }
-        }
-        const firstIntDt = new Date(firstIntDay * 86400000);
-        const lastIntDt = new Date(lastIntDay * 86400000);
-        const firstIso = `${firstIntDt.getUTCFullYear()}-${pad2(firstIntDt.getUTCMonth() + 1)}-${pad2(firstIntDt.getUTCDate())}`;
-        const lastIso = `${lastIntDt.getUTCFullYear()}-${pad2(lastIntDt.getUTCMonth() + 1)}-${pad2(lastIntDt.getUTCDate())}`;
-        const y0 = firstIntDt.getUTCFullYear();
-        const y1 = lastIntDt.getUTCFullYear();
-        for (let yr = y0; yr <= y1; yr++) {
-          getMexicoOfficialHolidays(yr).forEach((holIso) => {
-            if (holIso >= firstIso && holIso <= lastIso) {
-              const [hy, hm, hd] = holIso.split('-').map(Number);
-              const hDow = new Date(Date.UTC(hy, hm - 1, hd)).getUTCDay();
-              if (hDow >= 1 && hDow <= 5) {
-                hrs -= schedule === 'WAREHOUSE' && hDow === 5 ? 6 : 10;
-              }
-            }
-          });
         }
       }
       resultHours = Math.max(0, hrs);
@@ -6612,7 +6698,7 @@ async function copyTxt(){
     const lines = [
       '*Seguimiento de Confirmación de Pago · Finanzas (+24h hábiles)*',
       `Asesor: ${formatActiveAdvisorLabel()}`,
-      `Horario considerado: L–V 8:00 a 18:00 (excluye festivos oficiales)`,
+      `Horario considerado: L–V 8:00 a 18:00`,
       `Fecha revisión: ${nowStamp()}`,
       '',
       ...list.map((e: any, idx: number) => {
@@ -6836,7 +6922,7 @@ async function copyTxt(){
     const lines = [
       '*Seguimiento de Guías Pendientes · Almacén*',
       `Asesor: ${formatActiveAdvisorLabel()}`,
-      `Horario Almacén: L–J 8:00–18:00 · Vie 8:00–14:00 (excluye festivos oficiales)`,
+      `Horario Almacén: L–J 8:00–18:00 · Vie 8:00–14:00`,
       `Fecha revisión: ${nowStamp()}`,
       '',
       ...list.map((e: any, i: number) => {
@@ -7680,7 +7766,7 @@ async function copyTxt(){
       <div class="sec-head" style="margin-bottom:8px">
         <div style="min-width:0">
           <h3 class="sec-title">ALERTAS DE CONFIRMACIÓN · FINANZAS</h3>
-          <div style="font-size:11.5px;color:var(--muted)">SLA ideal: <b>${FINANCE_SLA_HOURS} h hábiles</b> (L–V 8:00–18:00 · excl. festivos) · ${esc(State.meta.finMeta || 'Sin corte de finanzas cargado')}</div>
+          <div style="font-size:11.5px;color:var(--muted)">SLA ideal: <b>${FINANCE_SLA_HOURS} h hábiles</b> (L–V 8:00–18:00) · ${esc(State.meta.finMeta || 'Sin corte de finanzas cargado')}</div>
         </div>
         ${overdueList.length ? `<span class="badge b-err">🚨 ${overdueList.length} +24h</span>` : `<span class="badge b-ok">✓ Al día</span>`}
       </div>
@@ -8072,7 +8158,7 @@ async function copyTxt(){
       <div class="sec-head" style="margin-bottom:8px">
         <div style="min-width:0">
           <h3 class="sec-title">ALERTAS DE GUÍAS · ALMACÉN</h3>
-          <div style="font-size:11.5px;color:var(--muted)">Óptimo: <b>≤24 h</b> · Alerta: <b>&gt;48 h hábiles</b> (L–J 8–18, Vie 8–14 · excl. festivos) · Desde envío de correo</div>
+          <div style="font-size:11.5px;color:var(--muted)">Óptimo: <b>≤24 h</b> · Alerta: <b>&gt;48 h hábiles</b> (L–J 8–18, Vie 8–14) · Desde envío de correo</div>
         </div>
         ${overdueList.length ? `<span class="badge b-err">🚨 ${overdueList.length} +48h</span>` : warnList.length ? `<span class="badge b-warn">⚠️ ${warnList.length} 24–48h</span>` : `<span class="badge b-ok">✓ Al día</span>`}
       </div>
@@ -11603,6 +11689,23 @@ async function copyTxt(){
       });
     }
 
+    let finSlaOverdue = 0;
+    for (const e of State.mailLog || []) {
+      if (!e?.finConfirmed && getMailLogFinanceSla(e).isOverdue) finSlaOverdue++;
+    }
+    if (prefs.overdue48h && finSlaOverdue > 0) {
+      items.push({
+        id: 'finSla24h',
+        icon: '🏦',
+        tone: 'err',
+        title: `${finSlaOverdue} comprobante${finSlaOverdue === 1 ? '' : 's'} +24 h sin confirmar por Finanzas`,
+        desc: 'Toca para abrir Cobranza → Alertas Finanzas y dar seguimiento.',
+        tab: 'cobranza',
+        action: 'COB_ALERTAS',
+        count: finSlaOverdue,
+      });
+    }
+
     if (prefs.pendingGuides && guides.pendingGuidesCount > 0) {
       items.push({
         id: 'pendingGuides',
@@ -11665,11 +11768,17 @@ async function copyTxt(){
     if (!isAndroidNative()) return;
     const noBuy = getNoPurchaseClientsInfo();
     const guides = getTodayGuidesSummary();
+    const today = todayISO();
+    const tasksLive = (State.asesorTasks || []).filter((t: AsesorTask) => !t.deleted);
+    const tasksOverdueCount = tasksLive.filter((t: AsesorTask) => classifyTaskForJornada(t, today) === 'OVERDUE').length;
+    const tasksTodayCount = tasksLive.filter((t: AsesorTask) => classifyTaskForJornada(t, today) === 'TODAY').length;
     await scheduleAndroidBusinessNotifications({
       prefs: getNotifPrefs(),
       noPurchaseCount: noBuy.count,
       todayGuidesCount: guides.todayCount,
       pendingGuidesCount: guides.pendingGuidesCount,
+      tasksOverdueCount,
+      tasksTodayCount,
     });
   }
 
@@ -11682,8 +11791,9 @@ async function copyTxt(){
     const hr = now.getHours();
     const today = todayISO();
     const fired = getNotifFiredMap();
+    const nativeAndroid = isAndroidNative();
 
-    // 1) Días hábiles 10:00 a.m. · Clientes sin compras en el mes
+    // 1) Días hábiles (L–V) 10:00 a.m. · Clientes sin compras en el mes
     if (prefs.noPurchase10am && hr >= 10 && fired.noPurchase10am !== today) {
       markNotifFired('noPurchase10am', today);
       const info = getNoPurchaseClientsInfo();
@@ -11692,15 +11802,17 @@ async function copyTxt(){
           ? `Tienes ${info.count} cliente${info.count === 1 ? '' : 's'} sin compras en el mes${info.sampleNames.length ? ` (${info.sampleNames.slice(0, 3).join(', ')})` : ''}.`
           : 'Revisa en Ventas qué clientes aún no han realizado compras este mes.';
       if (isSessionValid()) toast(`👥 10:00 a.m. · ${body}`, 6500);
-      void sendSystemNotification({
-        title: 'MD SUITE · Clientes sin compras (10:00 a.m.)',
-        body,
-        tag: `md-nobuy-${today}`,
-        tab: 'ventas',
-      });
+      if (!nativeAndroid) {
+        void sendSystemNotification({
+          title: 'MD SUITE · Clientes sin compras (10:00 a.m.)',
+          body,
+          tag: `md-nobuy-${today}`,
+          tab: 'ventas',
+        });
+      }
     }
 
-    // 2) Días hábiles 6:00 p.m. (18:00) · Recordar enviar guías generadas a clientes
+    // 2) Días hábiles (L–V) 6:00 p.m. (18:00) · Recordar enviar guías generadas a clientes
     if (prefs.guides6pm && hr >= 18 && fired.guides6pm !== today) {
       markNotifFired('guides6pm', today);
       const g = getTodayGuidesSummary();
@@ -11711,12 +11823,14 @@ async function copyTxt(){
             ? `Recuerda enviar las guías generadas a tus clientes (${g.pendingGuidesCount} entrega${g.pendingGuidesCount === 1 ? '' : 's'} pagada/plan piso en seguimiento).`
             : 'Recuerda enviar las guías de paquetería generadas hoy a tus clientes.';
       if (isSessionValid()) toast(`📦 6:00 p.m. · ${body}`, 6500);
-      void sendSystemNotification({
-        title: 'MD SUITE · Enviar guías generadas (6:00 p.m.)',
-        body,
-        tag: `md-guides-${today}`,
-        tab: 'envios',
-      });
+      if (!nativeAndroid) {
+        void sendSystemNotification({
+          title: 'MD SUITE · Enviar guías generadas (6:00 p.m.)',
+          body,
+          tag: `md-guides-${today}`,
+          tab: 'envios',
+        });
+      }
     }
 
     updateNotificationBellBadge();
@@ -11729,6 +11843,8 @@ async function copyTxt(){
       State.asesorFilterStatus = 'OVERDUE';
     } else if (action === 'ASESOR_CONTROL') {
       State.cobSub = 'CONTROL';
+    } else if (action === 'COB_ALERTAS') {
+      State.cobSub = 'ALERTAS';
     } else if (action === 'ASESOR_JORNADA') {
       State.asesorSub = 'JORNADA';
     } else if (action === 'ENV_ALERTAS') {
@@ -11745,9 +11861,10 @@ async function copyTxt(){
       toast('✅ Notificaciones activadas correctamente');
       void sendSystemNotification({
         title: 'MD SUITE MCL V5.5',
-        body: 'Notificaciones activadas: recibirás tus recordatorios hábiles de 9:00 a.m., 10:00 a.m. y 6:00 p.m.',
+        body: 'Notificaciones activadas: recibirás tus recordatorios L–V de 8:45 a.m., 9:00 a.m., 10:00 a.m. y 6:00 p.m.',
         tag: 'md-notif-enabled',
         tab: 'asesor',
+        action: 'ASESOR_JORNADA',
       });
     } else if (perm === 'denied') {
       toast('Permiso bloqueado. Habilítalo desde los ajustes del navegador o del teléfono.');
@@ -11806,7 +11923,7 @@ async function copyTxt(){
       <div class="sec-head">
         <div>
           <h3 class="sec-title">🔔 NOTIFICACIONES Y RECORDATORIOS</h3>
-          <div style="font-size:11.5px;color:var(--muted)">Días hábiles MX (L–V, sin festivos oficiales)</div>
+          <div style="font-size:11.5px;color:var(--muted)">Días hábiles (L–V) · Con apertura directa al módulo</div>
         </div>
         <button type="button" class="btn btn-sec btn-sm" onclick="closeModal()">✕</button>
       </div>
@@ -11820,7 +11937,7 @@ async function copyTxt(){
           ${
             perm === 'granted'
               ? isAndroidNative()
-                ? 'APK Android listo: los recordatorios de 9:00 a.m., 10:00 a.m. y 6:00 p.m. están programados incluso con la app cerrada.'
+                ? 'APK Android listo: recordatorios L–V de 8:45 a.m. (Jornada), 9:00 a.m., 10:00 a.m. y 6:00 p.m. activos incluso con la app cerrada.'
                 : 'Navegador / PWA habilitado para avisos del sistema vía Service Worker.'
               : perm === 'denied'
                 ? 'El permiso está bloqueado en ajustes del navegador/teléfono. Habilítalo para recibir avisos del sistema.'
@@ -11908,6 +12025,13 @@ async function copyTxt(){
   void getNotificationPermissionState().then((perm) => {
     _lastNotifPermState = perm;
     void refreshAndroidScheduledNotifications();
+  });
+  registerAndroidNotificationClickHandler((extra) => {
+    const tab = String(extra?.tab || '').trim().toLowerCase();
+    const action = String(extra?.action || '').trim().toUpperCase();
+    if (isSessionValid() && tab) {
+      openNotifTarget(tab, action);
+    }
   });
   setInterval(() => {
     void maybeRunScheduledMorningSync();

@@ -16,15 +16,39 @@ interface OutlookMailerNativePlugin {
 
 const OutlookMailer = registerPlugin<OutlookMailerNativePlugin>('OutlookMailer');
 
+export type Client360WidgetRow = [
+  string, // 0: code
+  string, // 1: name
+  string, // 2: type/state
+  string, // 3: facturado fmt
+  string, // 4: objetivo fmt
+  number, // 5: avancePct
+  string, // 6: cobTotal fmt
+  number, // 7: cobDocs
+  number, // 8: envEnRuta
+  number, // 9: envTotal
+  number, // 10: tasksOpen
+  number, // 11: tasksOverdue
+];
+
 interface WidgetBridgeNativePlugin {
   updateVentasWidget(options: {
     facturado: string;
     objetivo: string;
     avancePct: number;
     reportDate: string;
+    tasksOverdue?: number;
+    tasksToday?: number;
+    overdue48h?: number;
+    pendingGuides?: number;
+    topTasks?: Array<{title: string; meta: string; overdue: boolean}>;
   }): Promise<{updated: boolean}>;
   syncExpressInventory(options: {
     items: [string, string, number][];
+    updatedStamp: string;
+  }): Promise<{synced: boolean; count: number}>;
+  syncClients360(options: {
+    clients: Client360WidgetRow[];
     updatedStamp: string;
   }): Promise<{synced: boolean; count: number}>;
   consumePendingAction(): Promise<{tab?: string; sub?: string; query?: string}>;
@@ -1478,6 +1502,11 @@ export async function updateAndroidVentasWidget(payload: {
   objetivo: string;
   avancePct: number;
   reportDate: string;
+  tasksOverdue?: number;
+  tasksToday?: number;
+  overdue48h?: number;
+  pendingGuides?: number;
+  topTasks?: Array<{title: string; meta: string; overdue: boolean}>;
 }): Promise<void> {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
   try {
@@ -1494,6 +1523,18 @@ export async function syncAndroidExpressInventory(
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
   try {
     await WidgetBridge.syncExpressInventory({items, updatedStamp});
+  } catch {
+    // Web/plugin fallback safe no-op
+  }
+}
+
+export async function syncAndroidClients360(
+  clients: Client360WidgetRow[],
+  updatedStamp: string,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
+  try {
+    await WidgetBridge.syncClients360({clients, updatedStamp});
   } catch {
     // Web/plugin fallback safe no-op
   }
