@@ -7,7 +7,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(({command}) => {
   return {
-    base: command === 'serve' ? '/' : '/MD-SUITE-MCL-V5.3/',
+    base: command === 'serve' ? '/' : '/MD-SUITE-MCL-V5.5/',
     plugins: [
       react(),
       tailwindcss(),
@@ -17,7 +17,7 @@ export default defineConfig(({command}) => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: './',
-          name: 'MD SUITE MCL V5.3 · Refacciones MD',
+          name: 'MD SUITE MCL V5.5 · Refacciones MD',
           short_name: 'MD Suite',
           description:
             'Suite operativa offline para asesor, existencias, cobranza, envíos, ventas y cartera de Refacciones MD.',

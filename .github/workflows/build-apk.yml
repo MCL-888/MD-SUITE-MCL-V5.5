@@ -2,6 +2,19 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Tipo de compilación (auto = Release firmado si existen secrets, si no Debug)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - release
+          - debug
+
+permissions:
+  contents: read
 
 jobs:
   build-apk:
@@ -354,8 +367,10 @@ jobs:
           import java.nio.charset.StandardCharsets;
           import java.util.ArrayList;
           import java.util.Collections;
+          import java.util.HashMap;
           import java.util.List;
           import java.util.Locale;
+          import java.util.Map;
           import org.json.JSONArray;
 
           public class ExpressInventoryHelper {
@@ -364,6 +379,7 @@ jobs:
               public static final String KEY_EXP_STAMP = "expUpdatedStamp";
               private static final Object CACHE_LOCK = new Object();
               private static List<Item> cachedInventory = null;
+              private static Map<String, Item> cachedExactMap = Collections.emptyMap();
               private static long cachedLastMod = -1L;
               private static long cachedLength = -1L;
 
@@ -412,6 +428,7 @@ jobs:
               public static void saveInventory(Context ctx, String itemsJson, String updatedStamp) {
                   synchronized (CACHE_LOCK) {
                       cachedInventory = null;
+                      cachedExactMap = Collections.emptyMap();
                       cachedLastMod = -1L;
                       cachedLength = -1L;
                       try {
@@ -465,6 +482,7 @@ jobs:
                           String raw = bos.toString("UTF-8");
                           JSONArray arr = new JSONArray(raw);
                           List<Item> out = new ArrayList<>(arr.length());
+                          Map<String, Item> exactMap = new HashMap<>(Math.max(16, arr.length() * 4 / 3 + 1));
                           for (int i = 0; i < arr.length(); i++) {
                               JSONArray row = arr.optJSONArray(i);
                               if (row == null) continue;
@@ -472,10 +490,15 @@ jobs:
                               if (code.isEmpty()) continue;
                               String desc = row.optString(1, "");
                               int avail = row.optInt(2, 0);
-                              out.add(new Item(code, desc, avail));
+                              Item item = new Item(code, desc, avail);
+                              out.add(item);
+                              if (!exactMap.containsKey(item.normCode)) {
+                                  exactMap.put(item.normCode, item);
+                              }
                           }
                           List<Item> immutable = Collections.unmodifiableList(out);
                           cachedInventory = immutable;
+                          cachedExactMap = Collections.unmodifiableMap(exactMap);
                           cachedLastMod = lm;
                           cachedLength = len;
                           return immutable;
@@ -504,31 +527,32 @@ jobs:
                       return new SearchResult("", false, null, null, Collections.emptyList());
                   }
                   Item exact = null;
-                  for (Item it : inventory) {
-                      if (it.normCode.equals(qRaw)) {
-                          exact = it;
-                          break;
+                  synchronized (CACHE_LOCK) {
+                      if (inventory == cachedInventory) {
+                          exact = cachedExactMap.get(qRaw);
+                      }
+                  }
+                  if (exact == null && inventory != cachedInventory) {
+                      for (Item it : inventory) {
+                          if (it.normCode.equals(qRaw)) {
+                              exact = it;
+                              break;
+                          }
                       }
                   }
                   if (exact != null) {
                       return new SearchResult(qRaw, true, exact, getAvailability(exact.available), Collections.emptyList());
                   }
-                  List<Item> prefix = new ArrayList<>();
+                  List<Item> prefix = new ArrayList<>(6);
+                  List<Item> sub = new ArrayList<>(6);
                   for (Item it : inventory) {
                       if (it.normCode.startsWith(qRaw)) {
-                          prefix.add(it);
+                          if (prefix.size() < 6) prefix.add(it);
+                      } else if (prefix.isEmpty() && it.normCode.contains(qRaw)) {
+                          if (sub.size() < 6) sub.add(it);
                       }
                   }
-                  List<Item> candidates = prefix;
-                  if (candidates.isEmpty()) {
-                      List<Item> sub = new ArrayList<>();
-                      for (Item it : inventory) {
-                          if (it.normCode.contains(qRaw)) {
-                              sub.add(it);
-                          }
-                      }
-                      candidates = sub;
-                  }
+                  List<Item> candidates = !prefix.isEmpty() ? prefix : sub;
                   if (candidates.isEmpty()) {
                       return new SearchResult(
                           qRaw,
@@ -2525,7 +2549,7 @@ jobs:
                 "        </receiver>\n" +
                 "        <activity\n" +
                 "            android:name=\"com.mcl.mdsuite.ExpressSearchActivity\"\n" +
-                "            android:exported=\"true\"\n" +
+                "            android:exported=\"false\"\n" +
                 "            android:theme=\"@android:style/Theme.Translucent.NoTitleBar\"\n" +
                 "            android:windowSoftInputMode=\"stateAlwaysVisible|adjustResize\"\n" +
                 "            android:excludeFromRecents=\"true\"\n" +
@@ -2615,14 +2639,112 @@ jobs:
           npx cap sync android
 
       - name: Compilar APK
+        id: build_apk
+        env:
+          REQUESTED_BUILD_TYPE: ${{ inputs.build_type || 'auto' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          set -euo pipefail
+          cleanup_keystore() {
+            rm -f android/app/release-keystore.jks
+          }
+          trap cleanup_keystore EXIT
+
+          HAS_SIGNING_SECRETS=false
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && \
+             [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && \
+             [ -n "${ANDROID_KEY_ALIAS:-}" ] && \
+             [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            HAS_SIGNING_SECRETS=true
+          fi
+
+          MODE="debug"
+          if [ "$REQUESTED_BUILD_TYPE" = "release" ]; then
+            if [ "$HAS_SIGNING_SECRETS" != "true" ]; then
+              echo "::error::Se solicitó compilación 'release', pero faltan uno o más GitHub Secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
+              exit 1
+            fi
+            MODE="release"
+          elif [ "$REQUESTED_BUILD_TYPE" = "auto" ] && [ "$HAS_SIGNING_SECRETS" = "true" ]; then
+            MODE="release"
+          fi
+
+          # Actualizar versionCode y versionName a V5.5 en android/app/build.gradle
+          node << 'EOF'
+          const fs = require("fs");
+          const p = "android/app/build.gradle";
+          let gradle = fs.readFileSync(p, "utf8");
+          const runNum = parseInt(process.env.RUN_NUMBER || "1", 10) || 1;
+          const versionCode = 55000 + runNum;
+          gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+          gradle = gradle.replace(/versionName\s+"[^"]*"/, 'versionName "5.5"');
+          fs.writeFileSync(p, gradle);
+          console.log(`Configured Android build: versionName=5.5 versionCode=${versionCode}`);
+          EOF
+
+          if [ "$MODE" = "release" ]; then
+            echo "🔐 Secrets de firma detectados: compilando APK Release firmado (V5.5)..."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > android/app/release-keystore.jks
+            test -s android/app/release-keystore.jks
+
+            node << 'EOF'
+          const fs = require("fs");
+          const p = "android/app/build.gradle";
+          let gradle = fs.readFileSync(p, "utf8");
+          if (!gradle.includes("signingConfigs")) {
+            const signingBlock = [
+              "    signingConfigs {",
+              "        release {",
+              '            storeFile file("release-keystore.jks")',
+              '            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")',
+              '            keyAlias System.getenv("ANDROID_KEY_ALIAS")',
+              '            keyPassword System.getenv("ANDROID_KEY_PASSWORD")',
+              "        }",
+              "    }",
+              "    buildTypes {"
+            ].join("\n");
+            if (!/buildTypes\s*\{/.test(gradle)) {
+              throw new Error("No se encontró bloque buildTypes en android/app/build.gradle");
+            }
+            gradle = gradle.replace(/buildTypes\s*\{/, signingBlock);
+          }
+          if (!gradle.includes("signingConfig signingConfigs.release")) {
+            gradle = gradle.replace(
+              /(release\s*\{)/,
+              "$1\n            signingConfig signingConfigs.release"
+            );
+          }
+          fs.writeFileSync(p, gradle);
+          EOF
+
+            (
+              cd android
+              chmod +x gradlew
+              ./gradlew assembleRelease
+            )
+
+            echo "apk_path=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=MD-SUITE-MCL-V5.5-Release-APK" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Compilando APK Debug (V5.5). Para compilar APK Release firmado automáticamente, configura los 4 GitHub Secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS y ANDROID_KEY_PASSWORD."
+            (
+              cd android
+              chmod +x gradlew
+              ./gradlew assembleDebug
+            )
+
+            echo "apk_path=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=MD-SUITE-MCL-V5.5-Debug-APK" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Subir APK para descarga
         uses: actions/upload-artifact@v4
         with:
-          name: MD-SUITE-MCL-V5.2-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ steps.build_apk.outputs.apk_name }}
+          path: ${{ steps.build_apk.outputs.apk_path }}
+          if-no-files-found: error
           

@@ -1,5 +1,5 @@
 /* ============================================================================
-   MD SUITE MCL V5.3 - MOTOR LOCAL / OFFLINE PARA NAVEGADOR Y PWA iOS SAFARI
+   MD SUITE MCL V5.5 - MOTOR LOCAL / OFFLINE PARA NAVEGADOR Y PWA iOS SAFARI
 ============================================================================ */
 
 import {
@@ -14,6 +14,7 @@ import {
   loadXlsxLib,
   openOutlookCompose,
   renderSharePngDataUrl,
+  sanitizeSpreadsheetCell,
   shareFileWithFallback,
   shareTextWithFallback,
   syncAndroidExpressInventory,
@@ -96,7 +97,6 @@ export function initMdSuite() {
   const ADMIN_MASTER_PIN = '9937';
   const ADMIN_MASTER_KEY = 'MD-ADMIN-9937';
   const ADMIN_CONTACT_EMAIL = 'alberto.macalb@gmail.com';
-  const DEMO_DURATION_MS = 2 * 60 * 60 * 1000;
 
   const DRIVE_SYNC_URL = 'https://script.google.com/macros/s/AKfycbxqKIJv0mdC0AOSP_Abxt4gS11h8sEYzuxD2ZWGrxfBi8AIt66pOstsCwH7HMiHYk8_/exec';
   const DRIVE_SYNC_TOKEN = 'MD2027D';
@@ -110,6 +110,7 @@ export function initMdSuite() {
 
   const LS_KEYS = {
     AUTH: 'md5_auth_profile',
+    PIN_LOCKOUT: 'md5_pin_lockout',
     MDUS_SEQ: 'md5_mdus_seq',
     THEME: 'md5_theme_mode',
     CLIENTS: 'md5_clients',
@@ -219,6 +220,7 @@ export function initMdSuite() {
       seq: 1,
       lastCloudSyncAt: '',
       lastCloudStatus: '',
+      lastSyncError: '',
       sheetUrl: '',
       lastBackupAt: '',
       pendingSync: false,
@@ -236,7 +238,7 @@ export function initMdSuite() {
     asesorTaskSearch: '',
     jornadaCat: 'ALL',
     jornadaShowDone: false,
-    auth: {activated: false, loggedIn: false, isDemo: false, demoExpiresAt: 0, fullName: '', email: '', username: '', advisorName: '', pinHash: '', activationKey: ''},
+    auth: {activated: false, loggedIn: false, fullName: '', email: '', username: '', advisorName: '', pinHash: '', activationKey: ''},
     mdusSeq: 1,
     clients: [],
     inventory: [],
@@ -328,11 +330,31 @@ export function initMdSuite() {
     cliLevel: 'ALL',
   };
 
-  let demoTimerId: any = null;
-
   // ---------- Utilidades Generales y Formateo ----------
   const norm = (s: any) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
   const esc = (s: any) => String(s || '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c] || c));
+  const safeHttpsUrl = (raw: any): string => {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    try {
+      const parsed = new URL(s);
+      return parsed.protocol === 'https:' ? parsed.toString() : '';
+    } catch {
+      return '';
+    }
+  };
+  const _uiDebounceTimers = new Map<string, any>();
+  function debounceUi(key: string, fn: () => void, waitMs = 120) {
+    const prev = _uiDebounceTimers.get(key);
+    if (prev !== undefined) clearTimeout(prev);
+    _uiDebounceTimers.set(
+      key,
+      setTimeout(() => {
+        _uiDebounceTimers.delete(key);
+        fn();
+      }, waitMs),
+    );
+  }
   const money = (n: any) => '$' + (Number.isFinite(+n) ? +n : 0).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const numVal = (v: any) => {
     const n = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, ''));
@@ -526,10 +548,59 @@ export function initMdSuite() {
   };
 
   // ---------- Seguridad y Autenticación (Exacto a AuthSecurityManager) ----------
+  function timingSafeEqualStr(a: string, b: string): boolean {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const maxLen = Math.max(a.length, b.length);
+    let diff = a.length ^ b.length;
+    for (let i = 0; i < maxLen; i++) {
+      diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+    }
+    return diff === 0;
+  }
+  function readPinLockState(): {fails: number; lockedUntil: number} {
+    try {
+      const raw = localStorage.getItem(LS_KEYS.PIN_LOCKOUT);
+      if (!raw) return {fails: 0, lockedUntil: 0};
+      const parsed = JSON.parse(raw);
+      return {
+        fails: Math.max(0, Number(parsed?.fails) || 0),
+        lockedUntil: Math.max(0, Number(parsed?.lockedUntil) || 0),
+      };
+    } catch {
+      return {fails: 0, lockedUntil: 0};
+    }
+  }
+  function savePinLockState(st: {fails: number; lockedUntil: number}) {
+    try {
+      localStorage.setItem(LS_KEYS.PIN_LOCKOUT, JSON.stringify(st));
+    } catch {}
+  }
+  function getPinLockoutRemainingSec(): number {
+    const st = readPinLockState();
+    const remMs = st.lockedUntil - Date.now();
+    return remMs > 0 ? Math.ceil(remMs / 1000) : 0;
+  }
+  function recordPinFailure(): number {
+    const st = readPinLockState();
+    const fails = st.fails + 1;
+    let lockedUntil = st.lockedUntil;
+    if (fails >= 5) {
+      const step = Math.min(4, fails - 5);
+      const waitMs = 30_000 * Math.pow(2, step); // 30s, 60s, 120s, 240s, 480s
+      lockedUntil = Date.now() + waitMs;
+    }
+    savePinLockState({fails, lockedUntil});
+    return lockedUntil > Date.now() ? Math.ceil((lockedUntil - Date.now()) / 1000) : 0;
+  }
+  function resetPinFailures() {
+    try {
+      localStorage.removeItem(LS_KEYS.PIN_LOCKOUT);
+    } catch {}
+  }
   function normalizeMdUserCode(raw: any) {
     const s = String(raw || '').trim().toUpperCase();
     if (!s) return '';
-    if (s === ADMIN_MASTER_USER || s === 'DEMO') return s;
+    if (s === ADMIN_MASTER_USER) return s;
     const m1 = s.match(/^MDUS[-_\s]*(\d+)$/);
     if (m1) return 'MDUS-' + String(Math.max(1, parseInt(m1[1], 10) || 1)).padStart(3, '0');
     const m2 = s.match(/^(\d+)$/);
@@ -555,12 +626,10 @@ export function initMdSuite() {
       .trim();
   }
   function resolveActiveAdvisor(): string {
-    if (State.auth?.isDemo) return '';
     if (normalizeMdUserCode(State.auth?.username) === ADMIN_MASTER_USER) return 'ALBERTO';
     return normalizeAdvisorKey(State.auth?.advisorName);
   }
   function formatActiveAdvisorLabel(): string {
-    if (State.auth?.isDemo) return 'Demo';
     const adv = resolveActiveAdvisor();
     if (normalizeMdUserCode(State.auth?.username) === ADMIN_MASTER_USER) return 'ALBERTO (Alberto Macal Blanco)';
     return adv || 'Sin definir';
@@ -589,7 +658,8 @@ export function initMdSuite() {
   function isValidActivationKey(entered: string, fullName: string, email: string, username: string, advisorName = '') {
     const c = String(entered || '').trim().toUpperCase();
     if (!c) return false;
-    return c === computeActivationKey(fullName, email, username, advisorName) || c === ADMIN_MASTER_KEY;
+    const expected = computeActivationKey(fullName, email, username, advisorName);
+    return timingSafeEqualStr(c, expected) || timingSafeEqualStr(c, ADMIN_MASTER_KEY);
   }
   async function hashPinSecure(pin: string) {
     const clean = String(pin || '').trim();
@@ -619,13 +689,12 @@ export function initMdSuite() {
       const key = await crypto.subtle.importKey('raw', enc.encode(clean), 'PBKDF2', false, ['deriveBits']);
       const bits = await crypto.subtle.deriveBits({name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256'}, key, 256);
       const hashHex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('');
-      return hashHex === parts[2];
+      return timingSafeEqualStr(hashHex, parts[2]);
     }
-    if (parts[0] === 'COMPAT') return legacyCompatHash(parts[1] + '|' + clean) === parts[2];
+    if (parts[0] === 'COMPAT') return timingSafeEqualStr(legacyCompatHash(parts[1] + '|' + clean), parts[2]);
     return false;
   }
   function activeUserSignature() {
-    if (State.auth.isDemo) return 'MODO DEMO (2h)';
     if (State.auth.username) return State.auth.fullName ? `${State.auth.fullName} (${State.auth.username})` : State.auth.username;
     return 'Alberto Macal';
   }
@@ -641,7 +710,6 @@ export function initMdSuite() {
     return cleaned || fallback;
   }
   function activeUserCode() {
-    if (State.auth.isDemo) return 'DEMO';
     if (State.auth.username) return cleanFilenameToken(State.auth.username, 'MD', 24);
     return 'LOCAL';
   }
@@ -713,7 +781,7 @@ export function initMdSuite() {
   }
 
   function resetTransientWorkspaceState(clearPersisted = false) {
-    State.tab = 'existencias';
+    State.tab = 'asesor';
     State.exSub = 'CONSULTA';
     State.exExpressQ = '';
     State.exSingleCli = '';
@@ -1022,6 +1090,16 @@ export function initMdSuite() {
       }
     };
     State.auth = readJ(LS_KEYS.AUTH, State.auth);
+    if (State.auth?.isDemo || String(State.auth?.username || '').toUpperCase() === 'DEMO') {
+      State.auth = {
+        ...State.auth,
+        loggedIn: false,
+        username: State.auth?.activated && String(State.auth?.username || '').toUpperCase() !== 'DEMO' ? State.auth.username : '',
+      };
+      delete State.auth.isDemo;
+      delete State.auth.demoExpiresAt;
+      saveKey(LS_KEYS.AUTH, State.auth);
+    }
     State.mdusSeq = parseInt(localStorage.getItem(LS_KEYS.MDUS_SEQ) || '1', 10) || 1;
     const savedClients = readJ(LS_KEYS.CLIENTS, null);
     const savedMeta = readJ(LS_KEYS.META, null);
@@ -1097,11 +1175,13 @@ export function initMdSuite() {
       seq: 1,
       lastCloudSyncAt: '',
       lastCloudStatus: '',
+      lastSyncError: '',
       sheetUrl: '',
       lastBackupAt: '',
       pendingSync: false,
       ...(savedAsesorMeta && typeof savedAsesorMeta === 'object' ? savedAsesorMeta : {}),
     };
+    State.asesorMeta.sheetUrl = safeHttpsUrl(State.asesorMeta.sheetUrl);
     const savedAsesorTasks = readJ(LS_KEYS.ASESOR_TASKS, []);
     State.asesorTasks = Array.isArray(savedAsesorTasks) ? savedAsesorTasks : [];
     const savedAsesorTasksMeta = readJ(LS_KEYS.ASESOR_TASKS_META, null);
@@ -1163,7 +1243,7 @@ export function initMdSuite() {
       }
     }, 60);
   }
-  const VALID_WIDGET_TABS = new Set(['existencias', 'cobranza', 'envios', 'ventas', 'clientes', 'cargas']);
+  const VALID_WIDGET_TABS = new Set(['asesor', 'existencias', 'cobranza', 'envios', 'ventas', 'clientes', 'cargas']);
   async function applyPendingWidgetNavigation() {
     const act = await consumeAndroidWidgetAction();
     if (!act.tab || !VALID_WIDGET_TABS.has(act.tab) || !isSessionValid()) return;
@@ -1453,28 +1533,7 @@ export function initMdSuite() {
   // ---------- Control de Sesión y Login ----------
   function isSessionValid() {
     if (!State.auth.loggedIn) return false;
-    if (State.auth.isDemo) return Date.now() < (State.auth.demoExpiresAt || 0);
     return State.auth.activated && !!State.auth.username;
-  }
-  function startDemoWatcher() {
-    clearInterval(demoTimerId);
-    if (!State.auth.isDemo || !State.auth.loggedIn) return;
-    demoTimerId = setInterval(() => {
-      if (!State.auth.isDemo || !State.auth.loggedIn) {
-        clearInterval(demoTimerId);
-        return;
-      }
-      if (Date.now() >= State.auth.demoExpiresAt) {
-        State.auth.isDemo = false;
-        State.auth.loggedIn = false;
-        State.auth.demoExpiresAt = 0;
-        saveKey(LS_KEYS.AUTH, State.auth);
-        toast('El Modo Demo de 2 horas ha finalizado');
-        renderAuthOrApp();
-      } else {
-        updateTopBar();
-      }
-    }, 15000);
   }
   function renderAuthOrApp() {
     const loginGate = document.getElementById('loginGate');
@@ -1484,15 +1543,15 @@ export function initMdSuite() {
       mainApp.classList.add('hidden');
       loginGate.classList.remove('hidden');
       const uIn = document.getElementById('loginUser') as HTMLInputElement | null;
-      if (uIn && !uIn.value && State.auth.username && State.auth.username !== 'DEMO') uIn.value = State.auth.username;
+      if (uIn && !uIn.value && State.auth.username) uIn.value = State.auth.username;
       const badgeEl = document.getElementById('loginStatusBadge');
-      if (badgeEl) badgeEl.textContent = State.auth.activated && State.auth.username ? State.auth.username : 'Master / Demo';
+      if (badgeEl) badgeEl.textContent = State.auth.activated && State.auth.username ? State.auth.username : 'Acceso Local';
       const subEl = document.getElementById('loginSubtitle');
       if (subEl) {
         subEl.textContent =
           State.auth.activated && State.auth.username
-            ? `Usuario activado: ${State.auth.fullName} (${State.auth.username}). Ingresa tu Usuario y tu PIN, o prueba el Modo Demo por 2 horas.`
-            : 'Ingresa con tu Usuario y PIN (Usuario Master AMACAL o cuenta activada MDUS), activa tu llave o usa el Modo Demo por 2 horas.';
+            ? `Usuario activado: ${State.auth.fullName} (${State.auth.username}). Ingresa tu Usuario y tu PIN para continuar.`
+            : 'Ingresa con tu Usuario y PIN (cuenta Master o cuenta activada MDUS) o activa tu llave inicial.';
       }
     } else {
       loginGate.classList.add('hidden');
@@ -1508,7 +1567,6 @@ export function initMdSuite() {
           if (tc) tc.scrollTop = restoreTop;
         });
       }
-      startDemoWatcher();
       syncAndroidWidget();
       void applyPendingWidgetNavigation();
       showPendingMorningSyncNotice();
@@ -1562,17 +1620,20 @@ export function initMdSuite() {
     welcomeTimerId = setTimeout(() => dismissWelcomeCard(), 2500);
   }
   async function submitLogin() {
+    const lockSec = getPinLockoutRemainingSec();
+    if (lockSec > 0) {
+      return toast(`Demasiados intentos fallidos. Espera ${lockSec} s e intenta de nuevo.`);
+    }
     const normUser = normalizeMdUserCode((document.getElementById('loginUser') as HTMLInputElement)?.value);
     const pinEl = document.getElementById('loginPin') as HTMLInputElement | null;
     const pin = (pinEl?.value || '').trim();
     if (!normUser || !pin) return toast('Ingresa tu Usuario y tu PIN');
-    if (normUser === ADMIN_MASTER_USER && pin === ADMIN_MASTER_PIN) {
+    if (normUser === ADMIN_MASTER_USER && timingSafeEqualStr(pin, ADMIN_MASTER_PIN)) {
+      resetPinFailures();
       State.auth = {
         ...State.auth,
         activated: true,
         loggedIn: true,
-        isDemo: false,
-        demoExpiresAt: 0,
         username: ADMIN_MASTER_USER,
         fullName: State.auth.fullName || 'Alberto Macal Blanco',
         advisorName: 'ALBERTO',
@@ -1590,19 +1651,27 @@ export function initMdSuite() {
       return;
     }
     if (!State.auth.activated || !State.auth.username) {
-      return toast('Usa AMACAL con PIN 9937, activa tu llave MDUS o entra en Modo Demo');
+      const waitSec = recordPinFailure();
+      return toast(
+        waitSec > 0
+          ? `Demasiados intentos. Espera ${waitSec} s.`
+          : 'Cuenta no activada. Ingresa tus credenciales válidas o activa tu llave MDUS.',
+      );
     }
     if (normUser !== normalizeMdUserCode(State.auth.username)) {
-      return toast('El usuario no coincide con el usuario registrado');
+      const waitSec = recordPinFailure();
+      return toast(waitSec > 0 ? `Demasiados intentos. Espera ${waitSec} s.` : 'El usuario no coincide con el usuario registrado');
     }
     const ok = await verifyPinSecure(pin, State.auth.pinHash);
-    if (!ok) return toast('PIN incorrecto');
+    if (!ok) {
+      const waitSec = recordPinFailure();
+      return toast(waitSec > 0 ? `PIN incorrecto. Espera ${waitSec} s antes de reintentar.` : 'PIN incorrecto');
+    }
+    resetPinFailures();
     if (String(State.auth.pinHash || '').startsWith('COMPAT$')) {
       State.auth.pinHash = await hashPinSecure(pin);
     }
     State.auth.loggedIn = true;
-    State.auth.isDemo = false;
-    State.auth.demoExpiresAt = 0;
     saveKey(LS_KEYS.AUTH, State.auth);
     if (pinEl) pinEl.value = '';
     syncAndroidWidget(true);
@@ -1613,37 +1682,12 @@ export function initMdSuite() {
       'Sesión local iniciada correctamente en Refacciones MD.',
     );
   }
-  function startDemoSession() {
-    State.clients = [...DEFAULT_CLIENTS];
-    State.inventory = [...SAMPLE_INVENTORY];
-    State.receivables = [...SAMPLE_RECEIVABLES];
-    State.shipments = [...SAMPLE_SHIPMENTS];
-    State.sales = [...SAMPLE_SALES];
-    State.desglose = buildDesgloseFallback(State.sales, State.clients);
-    State.meta.exMeta = 'Modo Demo · Catálogo de muestra';
-    State.meta.venPeriodLabel = 'Demo (Muestra)';
-    State.meta.venReportDate = formatDMY(todayISO());
-    State.meta.cliUpdated = `Precargada (${State.clients.length} clientes de ejemplo)`;
-    State.auth = {
-      ...State.auth,
-      loggedIn: true,
-      isDemo: true,
-      demoExpiresAt: Date.now() + DEMO_DURATION_MS,
-      username: 'DEMO',
-      fullName: 'Usuario Demo',
-    };
-    saveKey(LS_KEYS.CLIENTS, State.clients);
-    saveKey(LS_KEYS.INVENTORY, State.inventory);
-    saveKey(LS_KEYS.RECEIVABLES, State.receivables);
-    saveKey(LS_KEYS.SHIPMENTS, State.shipments);
-    saveKey(LS_KEYS.SALES, State.sales);
-    saveKey(LS_KEYS.DESGLOSE, State.desglose);
-    saveKey(LS_KEYS.META, State.meta);
-    saveKey(LS_KEYS.AUTH, State.auth);
-    resetTransientWorkspaceState(true);
-    syncAndroidWidget(true);
-    renderAuthOrApp();
-    showWelcomeCard('Usuario Demo', 'Modo Demo · 2 horas', 'Explora la suite con los 3 clientes de ejemplo.');
+  function generateRequestFolio(): string {
+    const bytes = new Uint8Array(4);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (let i = 0; i < 4; i++) bytes[i] = Math.floor(Math.random() * 256);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    return `SOL-${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
   }
   function shareActivationRequest() {
     const name = (document.getElementById('actFullName') as HTMLInputElement).value.trim();
@@ -1655,14 +1699,14 @@ export function initMdSuite() {
     uEl.value = u;
     if (advEl) advEl.value = advisor;
     if (!name || !email || !advisor) return toast('Completa Nombre completo, Correo, Usuario y Asesor asignado');
-    const refKey = computeActivationKey(name, email, u, advisor);
+    const reqFolio = generateRequestFolio();
     const msg = [
       '*Solicitud de Llave de Activación · Refacciones MD*',
+      `Folio de solicitud: ${reqFolio}`,
       `Nombre completo: *${name}*`,
       `Correo electrónico: *${email}*`,
       `Usuario solicitado: *${u}*`,
       `Asesor asignado: *${advisor}*`,
-      `Referencia de registro: ${refKey}`,
     ].join('\n');
     shareViaSystemMenu(msg, `Solicitud de Llave de Activación - ${u}`, {
       title: 'Solicitud de Llave de Activación',
@@ -1671,11 +1715,11 @@ export function initMdSuite() {
       filenameBase: buildDocFilename('SOL', u),
       text: msg,
       meta: [
+        {label: 'Folio de Solicitud', value: reqFolio},
         {label: 'Nombre Completo', value: name},
         {label: 'Correo Electrónico', value: email},
         {label: 'Usuario Solicitado', value: u},
         {label: 'Asesor Asignado', value: advisor},
-        {label: 'Referencia de Registro', value: refKey},
       ],
       note: 'Envía este documento al administrador (9616996331 / alberto.macalb@gmail.com) para recibir tu llave.',
     });
@@ -1695,6 +1739,10 @@ export function initMdSuite() {
     window.location.href = `mailto:${ADMIN_CONTACT_EMAIL}?subject=${encodeURIComponent('Solicitud de Llave de Activación - ' + u)}&body=${encodeURIComponent(msg)}`;
   }
   async function completeActivation() {
+    const lockSec = getPinLockoutRemainingSec();
+    if (lockSec > 0) {
+      return toast(`Demasiados intentos fallidos. Espera ${lockSec} s e intenta de nuevo.`);
+    }
     const fullName = (document.getElementById('actFullName') as HTMLInputElement).value.trim();
     const email = (document.getElementById('actEmail') as HTMLInputElement).value.trim();
     const username = normalizeMdUserCode((document.getElementById('actUsername') as HTMLInputElement).value);
@@ -1703,14 +1751,20 @@ export function initMdSuite() {
     const p1 = (document.getElementById('actPin1') as HTMLInputElement).value.trim();
     const p2 = (document.getElementById('actPin2') as HTMLInputElement).value.trim();
     if (!fullName || !email || !username || !advisorName) return toast('Ingresa Nombre completo, Correo, Usuario y Asesor asignado');
-    if (!isValidActivationKey(key, fullName, email, username, advisorName)) return toast('Llave de activación no válida para este usuario, correo y asesor');
+    if (!isValidActivationKey(key, fullName, email, username, advisorName)) {
+      const waitSec = recordPinFailure();
+      return toast(
+        waitSec > 0
+          ? `Llave inválida. Espera ${waitSec} s antes de reintentar.`
+          : 'Llave de activación no válida para este usuario, correo y asesor',
+      );
+    }
     if (!/^\d{4,8}$/.test(p1)) return toast('El PIN debe tener entre 4 y 8 dígitos numéricos');
     if (p1 !== p2) return toast('La confirmación del PIN no coincide');
+    resetPinFailures();
     State.auth = {
       activated: true,
       loggedIn: true,
-      isDemo: false,
-      demoExpiresAt: 0,
       fullName,
       email,
       username,
@@ -1731,10 +1785,7 @@ export function initMdSuite() {
   }
   function logoutSession() {
     dismissWelcomeCard();
-    clearInterval(demoTimerId);
     State.auth.loggedIn = false;
-    State.auth.isDemo = false;
-    State.auth.demoExpiresAt = 0;
     saveKey(LS_KEYS.AUTH, State.auth);
     resetTransientWorkspaceState(true);
     closeModal();
@@ -1785,13 +1836,7 @@ export function initMdSuite() {
     return tab ? `<span class="mod-ico-tile">${tab.svg}</span>` : '';
   }
   function updateTopBar() {
-    let badge = 'Local';
-    if (State.auth.isDemo) {
-      const rem = Math.max(0, Math.ceil((State.auth.demoExpiresAt - Date.now()) / 60000));
-      badge = `DEMO · ${rem} min`;
-    } else if (State.auth.username) {
-      badge = State.auth.username;
-    }
+    const badge = State.auth.username || 'Local';
     const ub = document.getElementById('topUserBadge');
     if (ub) ub.textContent = badge;
     const cc = document.getElementById('topClientsCount');
@@ -1829,12 +1874,22 @@ export function initMdSuite() {
   }
 
   // ---------- Helpers de UI Reutilizables ----------
-  function clientOptionsHtml(selected = '', emptyLabel = '-- Sin cliente asignado --', emptyVal = '') {
-    const sorted = [...State.clients].sort(
+  let _sortedClientsCache: {ref: any; len: number; sorted: any[]} | null = null;
+  function getSortedClients(): any[] {
+    const list = Array.isArray(State.clients) ? State.clients : [];
+    if (_sortedClientsCache && _sortedClientsCache.ref === list && _sortedClientsCache.len === list.length) {
+      return _sortedClientsCache.sorted;
+    }
+    const sorted = [...list].sort(
       (a, b) =>
         String(a.name || '').localeCompare(String(b.name || ''), 'es', {sensitivity: 'base'}) ||
         String(a.code || '').localeCompare(String(b.code || '')),
     );
+    _sortedClientsCache = {ref: list, len: list.length, sorted};
+    return sorted;
+  }
+  function clientOptionsHtml(selected = '', emptyLabel = '-- Sin cliente asignado --', emptyVal = '') {
+    const sorted = getSortedClients();
     return (
       `<option value="${esc(emptyVal)}" ${selected === emptyVal ? 'selected' : ''}>${esc(emptyLabel)}</option>` +
       sorted.map((c) => `<option value="${esc(c.code)}" ${selected === c.code ? 'selected' : ''}>${esc(c.name)} · ${esc(c.code)}</option>`).join('')
@@ -1911,10 +1966,13 @@ export function initMdSuite() {
     saveKey(LS_KEYS.ASESOR_LEDGER_META, State.asesorMeta);
   }
   function getAsesorNextSeq(): number {
-    let maxSeq = Math.max(0, (Number(State.asesorMeta?.seq) || 1) - 1);
-    for (const r of State.asesorLedger || []) {
-      const s = Number(r?.seq) || 0;
-      if (s > maxSeq) maxSeq = s;
+    const cur = Number(State.asesorMeta?.seq) || 1;
+    let maxSeq = Math.max(0, cur - 1);
+    if (cur <= 1 && (State.asesorLedger || []).length > 0) {
+      for (const r of State.asesorLedger || []) {
+        const s = Number(r?.seq) || 0;
+        if (s > maxSeq) maxSeq = s;
+      }
     }
     const next = maxSeq + 1;
     State.asesorMeta.seq = next + 1;
@@ -1928,8 +1986,18 @@ export function initMdSuite() {
     }
     return NaN;
   }
+  function isAsesorRowOverdue(row: AsesorLedgerRow): boolean {
+    if (!row || row.paySentAt || row.status === 'CANCELADO' || row.status === 'PLAN_PISO') return false;
+    const startMs = getAsesorRowStartMs(row.docDate);
+    if (!Number.isFinite(startMs)) return false;
+    const hrs = Math.round(calcBusinessHoursBetween(startMs, Date.now(), 'FINANCE') * 10) / 10;
+    return hrs > ASESOR_PAY_SLA_HOURS;
+  }
   function computeAsesorPayMetrics(row: AsesorLedgerRow): {hours: number | null; overdue: boolean; label: string; cls: string} {
     const exempt = row.status === 'CANCELADO' || row.status === 'PLAN_PISO';
+    if (exempt) {
+      return {hours: null, overdue: false, label: row.status === 'PLAN_PISO' ? 'Exento · Plan Piso' : 'Cancelada', cls: ''};
+    }
     const startMs = getAsesorRowStartMs(row.docDate);
     if (!Number.isFinite(startMs)) {
       return {hours: null, overdue: false, label: 'Sin fecha', cls: ''};
@@ -1937,10 +2005,8 @@ export function initMdSuite() {
     const endMs = row.paySentAt ? new Date(row.paySentAt).getTime() : Date.now();
     const validEndMs = Number.isFinite(endMs) ? endMs : Date.now();
     const hrs = Math.round(calcBusinessHoursBetween(startMs, validEndMs, 'FINANCE') * 10) / 10;
-    const overdue = !exempt && hrs > ASESOR_PAY_SLA_HOURS && !row.paySentAt;
-    const paidLate = !exempt && hrs > ASESOR_PAY_SLA_HOURS && !!row.paySentAt;
-    const label = `${formatEffectiveHours(hrs)} háb.${row.paySentAt ? '' : ' (en curso)'}`;
-    if (exempt) return {hours: hrs, overdue: false, label: row.status === 'PLAN_PISO' ? 'Exento · Plan Piso' : 'Cancelada', cls: ''};
+    const overdue = hrs > ASESOR_PAY_SLA_HOURS && !row.paySentAt;
+    const paidLate = hrs > ASESOR_PAY_SLA_HOURS && !!row.paySentAt;
     if (overdue) return {hours: hrs, overdue: true, label: `⚠️ ${formatEffectiveHours(hrs)} (>48h)`, cls: 'err'};
     if (paidLate) return {hours: hrs, overdue: false, label: `Pagado en ${formatEffectiveHours(hrs)}`, cls: 'warn'};
     if (row.paySentAt) return {hours: hrs, overdue: false, label: `Pago en ${formatEffectiveHours(hrs)}`, cls: 'ok'};
@@ -2000,11 +2066,18 @@ export function initMdSuite() {
     }
     return false;
   }
-  function findOrCreateAsesorRowFromDoc(d: any, cMap: Map<string, string>, nowIso: string): {row: AsesorLedgerRow; isNew: boolean} | null {
+  function findOrCreateAsesorRowFromDoc(
+    d: any,
+    cMap: Map<string, string>,
+    nowIso: string,
+    ledgerByKey?: Map<string, AsesorLedgerRow>,
+  ): {row: AsesorLedgerRow; isNew: boolean} | null {
     const docNum = String(d?.docNumber || '').trim();
     const docKey = normAsesorDocKey(docNum);
     if (!docKey) return null;
-    const existing = (State.asesorLedger || []).find((r: AsesorLedgerRow) => r.docKey === docKey);
+    const existing = ledgerByKey
+      ? ledgerByKey.get(docKey)
+      : (State.asesorLedger || []).find((r: AsesorLedgerRow) => r.docKey === docKey);
     const cliCode = String(d?.clientCode || '').trim().toUpperCase();
     const branch = String(d?.extraCols?.Sucursal || d?.extraCols?.SUCURSAL || '').trim();
     if (existing) {
@@ -2057,12 +2130,21 @@ export function initMdSuite() {
       editedIn: 'APP',
     };
     State.asesorLedger.push(row);
+    if (ledgerByKey) ledgerByKey.set(docKey, row);
     return {row, isNew: true};
   }
   function reconcileAsesorLedger(saveChanges = true): {added: number; updated: number} {
     if (!Array.isArray(State.asesorLedger)) State.asesorLedger = [];
     const nowIso = new Date().toISOString();
     const cMap = new Map<string, string>((State.clients || []).map((c: any) => [String(c.code || '').toUpperCase(), String(c.name || '')]));
+    const ledgerByKey = new Map<string, AsesorLedgerRow>();
+    let maxExistingSeq = Math.max(0, (Number(State.asesorMeta?.seq) || 1) - 1);
+    for (const r of State.asesorLedger as AsesorLedgerRow[]) {
+      if (r?.docKey) ledgerByKey.set(r.docKey, r);
+      const s = Number(r?.seq) || 0;
+      if (s > maxExistingSeq) maxExistingSeq = s;
+    }
+    State.asesorMeta.seq = maxExistingSeq + 1;
     let added = 0;
     let updated = 0;
 
@@ -2070,7 +2152,7 @@ export function initMdSuite() {
     for (const d of State.receivables || []) {
       const cli = String(d?.clientCode || '').trim().toUpperCase();
       if (cMap.size > 0 && !cMap.has(cli)) continue;
-      const res = findOrCreateAsesorRowFromDoc(d, cMap, nowIso);
+      const res = findOrCreateAsesorRowFromDoc(d, cMap, nowIso, ledgerByKey);
       if (!res) continue;
       if (res.isNew) added++;
     }
@@ -2352,8 +2434,10 @@ export function initMdSuite() {
       State.asesorMeta.pendingSync = false;
       State.asesorMeta.lastCloudSyncAt = stamp;
       State.asesorMeta.lastCloudStatus = `Sincronizado · ${stamp}`;
-      if (data.url) State.asesorMeta.sheetUrl = String(data.url);
+      State.asesorMeta.lastSyncError = '';
+      if (data.url) State.asesorMeta.sheetUrl = safeHttpsUrl(data.url);
       persistAsesorLedger(false);
+      updateNotificationBellBadge();
       if (!silent) {
         playUploadSuccessSound();
         toast(`Google Sheets sincronizado (${State.asesorLedger.length} entregas · +${data.added || 0} nuevas)`);
@@ -2362,7 +2446,9 @@ export function initMdSuite() {
       State.asesorMeta.pendingSync = true;
       const errMsg = e?.name === 'AbortError' ? 'Tiempo agotado' : e?.message || 'Error de conexión';
       State.asesorMeta.lastCloudStatus = `Pendiente (${errMsg})`;
+      State.asesorMeta.lastSyncError = errMsg;
       saveKey(LS_KEYS.ASESOR_LEDGER_META, State.asesorMeta);
+      updateNotificationBellBadge();
       if (!silent) {
         playUploadErrorSound();
         toast(`Guardado local OK · Nube pendiente: ${errMsg}`, 4500);
@@ -2415,6 +2501,7 @@ export function initMdSuite() {
   function openAsesorCloudScriptModal() {
     const code = buildAsesorAppsScriptCode(DRIVE_SYNC_TOKEN, getAsesorAdvisorName());
     (window as any)._tmpAsesorAppsScript = code;
+    const safeSheetHref = safeHttpsUrl(State.asesorMeta.sheetUrl);
     openModal(`
       <div class="sec-head">
         <div>
@@ -2436,7 +2523,7 @@ export function initMdSuite() {
         <button type="button" class="btn btn-green btn-sm" onclick="closeModal();syncAsesorAllCloud(false)">↻ Probar Sincronización</button>
       </div>
       <button type="button" class="btn btn-sec btn-sm" style="width:100%" onclick="triggerAsesorBackupNow()">🛡️ Crear respaldo congelado ahora</button>
-      ${State.asesorMeta.sheetUrl ? `<div style="margin-top:8px;text-align:center"><a href="${esc(State.asesorMeta.sheetUrl)}" target="_blank" rel="noopener" style="font-size:12px;color:var(--primary);font-weight:700">Abrir Google Sheet en Drive ↗</a></div>` : ''}
+      ${safeSheetHref ? `<div style="margin-top:8px;text-align:center"><a href="${esc(safeSheetHref)}" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:var(--primary);font-weight:700">Abrir Google Sheet en Drive ↗</a></div>` : ''}
     `);
   }
   function stepAsesorMonth(delta: number) {
@@ -2549,31 +2636,36 @@ export function initMdSuite() {
     void syncAsesorLedgerWithCloud(true);
   }
   function renderAsesorListOnly() {
-    const wrap = document.getElementById('asesorListWrap');
-    if (!wrap) {
-      renderTabContent();
-      return;
-    }
-    wrap.innerHTML = buildAsesorListHtml();
+    debounceUi('asesorList', () => {
+      const wrap = document.getElementById('asesorListWrap');
+      if (!wrap) {
+        renderTabContent();
+        return;
+      }
+      wrap.innerHTML = buildAsesorListHtml();
+    }, 120);
   }
   function getAsesorMonthRows(ym: string): AsesorLedgerRow[] {
     return (State.asesorLedger || []).filter((r: AsesorLedgerRow) => String(r.docDate || '').startsWith(ym));
   }
-  function buildAsesorListHtml(): string {
+  function buildAsesorListHtml(precomputedMonthRows?: AsesorLedgerRow[]): string {
     const ym = State.asesorMonth || currentYM();
     const q = norm(State.asesorSearch || '');
     const f = State.asesorFilterStatus || 'ALL';
-    const monthRows = getAsesorMonthRows(ym).sort((a, b) => (a.seq || 0) - (b.seq || 0));
-    const filtered = monthRows.filter((r) => {
-      const pm = computeAsesorPayMetrics(r);
-      if (f === 'OVERDUE' && !pm.overdue) return false;
-      else if (f !== 'ALL' && f !== 'OVERDUE' && r.status !== f) return false;
+    const monthRows = [...(precomputedMonthRows || getAsesorMonthRows(ym))].sort((a, b) => (a.seq || 0) - (b.seq || 0));
+    const filtered: AsesorLedgerRow[] = [];
+    for (const r of monthRows) {
+      if (f === 'OVERDUE') {
+        if (!isAsesorRowOverdue(r)) continue;
+      } else if (f !== 'ALL' && r.status !== f) {
+        continue;
+      }
       if (q) {
         const hay = norm(`${r.seq} ${r.docNumber} ${r.clientCode} ${r.clientName} ${r.branch} ${r.reference} ${r.factura} ${r.guide} ${r.notes}`);
-        if (!hay.includes(q)) return false;
+        if (!hay.includes(q)) continue;
       }
-      return true;
-    });
+      filtered.push(r);
+    }
     if (!filtered.length) {
       return `<div class="empty-box" style="padding:20px">
         <b>${monthRows.length ? 'Sin entregas con ese filtro' : `Sin entregas registradas en ${ASESOR_MONTH_NAMES[(Number(ym.split('-')[1]) || 1) - 1]} ${ym.split('-')[0]}`}</b>
@@ -2635,31 +2727,47 @@ export function initMdSuite() {
   }
 
   function renderAsesorControl(): string {
-    reconcileAsesorLedger(false);
     const ym = State.asesorMonth || currentYM();
     const [yStr, mStr] = ym.split('-');
     const selYear = Number(yStr) || new Date().getFullYear();
     const selMonth = Number(mStr) || new Date().getMonth() + 1;
     const monthLabel = `${ASESOR_MONTH_NAMES[selMonth - 1] || selMonth} ${selYear}`;
-    const monthRows = getAsesorMonthRows(ym);
+
+    const yearPrefix = `${selYear}-`;
+    const monthBuckets = Array.from({length: 12}, () => ({count: 0, amt: 0}));
+    const monthRows: AsesorLedgerRow[] = [];
+    for (const r of (State.asesorLedger || []) as AsesorLedgerRow[]) {
+      const dd = String(r.docDate || '');
+      if (dd.startsWith(ym)) monthRows.push(r);
+      if (dd.startsWith(yearPrefix) && r.status !== 'CANCELADO') {
+        const mIdx = Number(dd.slice(5, 7)) - 1;
+        if (mIdx >= 0 && mIdx < 12) {
+          monthBuckets[mIdx].count++;
+          monthBuckets[mIdx].amt += Number(r.amount) || 0;
+        }
+      }
+    }
 
     const totalCount = monthRows.length;
-    const totalAmt = monthRows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
-    const netAmt = monthRows.filter((r) => r.status !== 'CANCELADO').reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    let totalAmt = 0;
+    let netAmt = 0;
     const byStatus = new Map<AsesorStatus, {count: number; amt: number}>();
     ASESOR_STATUS_ORDER.forEach((k) => byStatus.set(k, {count: 0, amt: 0}));
     let overdueCount = 0;
     let overdueAmt = 0;
-    monthRows.forEach((r) => {
+    for (const r of monthRows) {
+      const amt = Number(r.amount) || 0;
+      totalAmt += amt;
+      if (r.status !== 'CANCELADO') netAmt += amt;
       const cur = byStatus.get(r.status) || {count: 0, amt: 0};
       cur.count++;
-      cur.amt += Number(r.amount) || 0;
+      cur.amt += amt;
       byStatus.set(r.status, cur);
-      if (computeAsesorPayMetrics(r).overdue) {
+      if (isAsesorRowOverdue(r)) {
         overdueCount++;
-        overdueAmt += Number(r.amount) || 0;
+        overdueAmt += amt;
       }
-    });
+    }
 
     const pag = byStatus.get('PAGADO') || {count: 0, amt: 0};
     const paq = byStatus.get('PAQUETERIA_ENVIADA') || {count: 0, amt: 0};
@@ -2667,14 +2775,12 @@ export function initMdSuite() {
     const canc = byStatus.get('CANCELADO') || {count: 0, amt: 0};
     const curFilter = State.asesorFilterStatus || 'ALL';
 
-    const monthlyTotals = ASESOR_MONTH_NAMES.map((mn, idx) => {
-      const key = `${selYear}-${String(idx + 1).padStart(2, '0')}`;
-      const rowsM = (State.asesorLedger || []).filter(
-        (r: AsesorLedgerRow) => String(r.docDate || '').startsWith(key) && r.status !== 'CANCELADO',
-      );
-      const amt = rowsM.reduce((s: number, r: AsesorLedgerRow) => s + (Number(r.amount) || 0), 0);
-      return {key, label: mn.slice(0, 3), count: rowsM.length, amt};
-    });
+    const monthlyTotals = ASESOR_MONTH_NAMES.map((mn, idx) => ({
+      key: `${selYear}-${String(idx + 1).padStart(2, '0')}`,
+      label: mn.slice(0, 3),
+      count: monthBuckets[idx].count,
+      amt: monthBuckets[idx].amt,
+    }));
     const maxMonthAmt = Math.max(1, ...monthlyTotals.map((x) => x.amt));
     const yearNetAmt = monthlyTotals.reduce((s, x) => s + x.amt, 0);
 
@@ -2683,6 +2789,7 @@ export function initMdSuite() {
       : State.asesorMeta.lastCloudSyncAt
         ? `<span class="badge b-ok">☁️ ${esc(State.asesorMeta.lastCloudSyncAt)}</span>`
         : `<span class="badge b-neutral">Solo local</span>`;
+    const safeSheetHref = safeHttpsUrl(State.asesorMeta.sheetUrl);
 
     return `
       <div class="asesor-hero">
@@ -2706,7 +2813,7 @@ export function initMdSuite() {
         </button>
         <button type="button" class="btn btn-green btn-sm" onclick="exportAsesorExcelNow()">⬇️ Exportar Excel</button>
         <button type="button" class="btn btn-sec btn-sm" onclick="openAsesorCloudScriptModal()">⚙️ Script Nube (9 p.m.)</button>
-        ${State.asesorMeta.sheetUrl ? `<a class="btn btn-sec btn-sm" href="${esc(State.asesorMeta.sheetUrl)}" target="_blank" rel="noopener">📊 Google Sheet ↗</a>` : ''}
+        ${safeSheetHref ? `<a class="btn btn-sec btn-sm" href="${esc(safeSheetHref)}" target="_blank" rel="noopener noreferrer">📊 Google Sheet ↗</a>` : ''}
       </div>
 
       <div class="asesor-kpi-grid">
@@ -2796,7 +2903,7 @@ export function initMdSuite() {
             return `<button type="button" class="chip ${curFilter === k ? 'active' : ''}" onclick="setAsesorStatusFilter('${k}')">${esc(ASESOR_STATUS_META[k].shortLabel)} (${st.count})</button>`;
           }).join('')}
         </div>
-        <div id="asesorListWrap">${buildAsesorListHtml()}</div>
+        <div id="asesorListWrap">${buildAsesorListHtml(monthRows)}</div>
       </div>
     `;
   }
@@ -2807,8 +2914,8 @@ export function initMdSuite() {
   function setAsesorSubTab(sub: 'JORNADA' | 'TAREAS') {
     if (!['JORNADA', 'TAREAS'].includes(sub)) return;
     State.asesorSub = sub;
-    saveWorkspaceSnapshotNow();
     renderTabContent();
+    scheduleWorkspaceSave(80);
   }
 
   function persistAsesorTasks(markPending = true) {
@@ -2897,7 +3004,7 @@ export function initMdSuite() {
       State.asesorTasksMeta.pendingSync = false;
       State.asesorTasksMeta.lastCloudSyncAt = stamp;
       if (data.url && !State.asesorMeta.sheetUrl) {
-        State.asesorMeta.sheetUrl = String(data.url);
+        State.asesorMeta.sheetUrl = safeHttpsUrl(data.url);
         saveKey(LS_KEYS.ASESOR_LEDGER_META, State.asesorMeta);
       }
       persistAsesorTasks(false);
@@ -2937,10 +3044,10 @@ export function initMdSuite() {
     return `
       <div class="task-card ${cardTone}">
         <div class="task-card-top">
-          <button type="button" class="task-check-btn ${done ? 'checked' : ''}" onclick="toggleAsesorTaskDone('${esc(t.id)}')" title="${done ? 'Reabrir tarea' : 'Marcar como completada'}" aria-label="${done ? 'Reabrir tarea' : 'Completar tarea'}">
+          <button type="button" class="task-check-btn ${done ? 'checked' : ''}" data-id="${esc(t.id)}" onclick="toggleAsesorTaskDone(this.dataset.id)" title="${done ? 'Reabrir tarea' : 'Marcar como completada'}" aria-label="${done ? 'Reabrir tarea' : 'Completar tarea'}">
             ${done ? '✓' : ''}
           </button>
-          <div class="task-card-main" onclick="openAsesorTaskModal('${esc(t.id)}','${context}')">
+          <div class="task-card-main" data-id="${esc(t.id)}" onclick="openAsesorTaskModal(this.dataset.id,'${context}')">
             <div class="task-card-badges">
               <span class="badge ${cat.badgeCls}">${cat.icon} ${esc(cat.shortLabel)}</span>
               <span class="badge ${prio.badgeCls}">${esc(prio.label)}</span>
@@ -2955,9 +3062,9 @@ export function initMdSuite() {
           </div>
         </div>
         <div class="task-card-actions">
-          ${!done ? `<button type="button" class="btn btn-sec btn-xs" onclick="rescheduleAsesorTaskTomorrow('${esc(t.id)}')">↪ Mañana hábil</button>` : ''}
-          <button type="button" class="btn btn-sec btn-xs" onclick="openAsesorTaskModal('${esc(t.id)}','${context}')">✏️ Editar</button>
-          <button type="button" class="btn btn-sec btn-xs task-del-btn" onclick="deleteAsesorTaskConfirm('${esc(t.id)}')">🗑️</button>
+          ${!done ? `<button type="button" class="btn btn-sec btn-xs" data-id="${esc(t.id)}" onclick="rescheduleAsesorTaskTomorrow(this.dataset.id)">↪ Mañana hábil</button>` : ''}
+          <button type="button" class="btn btn-sec btn-xs" data-id="${esc(t.id)}" onclick="openAsesorTaskModal(this.dataset.id,'${context}')">✏️ Editar</button>
+          <button type="button" class="btn btn-sec btn-xs task-del-btn" data-id="${esc(t.id)}" onclick="deleteAsesorTaskConfirm(this.dataset.id)">🗑️</button>
         </div>
       </div>`;
   }
@@ -3113,8 +3220,10 @@ export function initMdSuite() {
   }
 
   function renderAsesorTasksListOnly() {
-    const el = document.getElementById('asesorTasksListWrap');
-    if (el) el.innerHTML = buildAsesorTasksListHtml();
+    debounceUi('asesorTasksList', () => {
+      const el = document.getElementById('asesorTasksListWrap');
+      if (el) el.innerHTML = buildAsesorTasksListHtml();
+    }, 120);
   }
 
   function renderAsesorTareas(): string {
@@ -3432,7 +3541,7 @@ export function initMdSuite() {
       <p style="font-size:13px;color:var(--muted);margin:0 0 12px 0">¿Seguro que deseas eliminar <b>${esc(t.title)}</b>? Se reflejará también en la nube al sincronizar.</p>
       <div class="grid-2">
         <button type="button" class="btn btn-sec" onclick="closeModal()">Cancelar</button>
-        <button type="button" class="btn btn-danger" onclick="deleteAsesorTaskNow('${esc(t.id)}')">Eliminar</button>
+        <button type="button" class="btn btn-danger" data-id="${esc(t.id)}" onclick="deleteAsesorTaskNow(this.dataset.id)">Eliminar</button>
       </div>
     `);
   }
@@ -3970,13 +4079,17 @@ export function initMdSuite() {
     }
     updateExSingleResultsOnly();
   }
-  function updateExSingleResultsOnly() {
-    const listEl = document.getElementById('exSingleListArea');
-    const resEl = document.getElementById('exSingleResultsArea');
-    if (listEl) listEl.innerHTML = renderExSingleListHtml();
-    if (resEl) resEl.innerHTML = renderExSingleResultsHtml();
-    if (!listEl && !resEl) renderTabContent();
-    else scheduleWorkspaceSave();
+  function updateExSingleResultsOnly(immediate = false) {
+    const run = () => {
+      const listEl = document.getElementById('exSingleListArea');
+      const resEl = document.getElementById('exSingleResultsArea');
+      if (listEl) listEl.innerHTML = renderExSingleListHtml();
+      if (resEl) resEl.innerHTML = renderExSingleResultsHtml();
+      if (!listEl && !resEl) renderTabContent();
+      else scheduleWorkspaceSave();
+    };
+    if (immediate) run();
+    else debounceUi('exSingleSearch', run, 110);
   }
   function renderExExpressResultHtml() {
     const qRaw = String(State.exExpressQ || '').trim().toUpperCase().replace(/\s+/g, '');
@@ -4065,20 +4178,24 @@ export function initMdSuite() {
       ${suggestionsHtml}
     </div>`;
   }
-  function updateExExpressResultOnly() {
-    const el = document.getElementById('exExpressResultArea');
-    if (el) {
-      el.innerHTML = renderExExpressResultHtml();
-      scheduleWorkspaceSave();
-    } else {
-      renderTabContent();
-    }
+  function updateExExpressResultOnly(immediate = false) {
+    const run = () => {
+      const el = document.getElementById('exExpressResultArea');
+      if (el) {
+        el.innerHTML = renderExExpressResultHtml();
+        scheduleWorkspaceSave();
+      } else {
+        renderTabContent();
+      }
+    };
+    if (immediate) run();
+    else debounceUi('exExpressSearch', run, 75);
   }
   function pickExExpressCode(code: string) {
     State.exExpressQ = String(code || '').trim().toUpperCase();
     const inp = document.getElementById('exExpressSearchInput') as HTMLInputElement | null;
     if (inp) inp.value = State.exExpressQ;
-    updateExExpressResultOnly();
+    updateExExpressResultOnly(true);
   }
   function clearExExpressSearch() {
     State.exExpressQ = '';
@@ -4087,7 +4204,7 @@ export function initMdSuite() {
       inp.value = '';
       inp.focus();
     }
-    updateExExpressResultOnly();
+    updateExExpressResultOnly(true);
   }
   function renderExPubResultsHtml() {
     const pq = norm(State.pubQ);
@@ -4113,14 +4230,18 @@ export function initMdSuite() {
       })
       .join('');
   }
-  function updateExPubResultsOnly() {
-    const el = document.getElementById('exPubResultsArea');
-    if (el) {
-      el.innerHTML = renderExPubResultsHtml();
-      scheduleWorkspaceSave();
-    } else {
-      renderTabContent();
-    }
+  function updateExPubResultsOnly(immediate = false) {
+    const run = () => {
+      const el = document.getElementById('exPubResultsArea');
+      if (el) {
+        el.innerHTML = renderExPubResultsHtml();
+        scheduleWorkspaceSave();
+      } else {
+        renderTabContent();
+      }
+    };
+    if (immediate) run();
+    else debounceUi('exPubSearch', run, 110);
   }
 
   function processBatchQuote(silent = false) {
@@ -4886,22 +5007,37 @@ async function copyTxt(){
   /* ============================================================================
      2. COBRANZA (Filtro Documentos + Concentrado XLSX + Tabla para Correo)
   ============================================================================ */
+  function setCobSubTab(sub: 'FILTRO' | 'CORREO' | 'CONTROL' | 'ALERTAS') {
+    if (!['FILTRO', 'CORREO', 'CONTROL', 'ALERTAS'].includes(sub)) return;
+    if (State.cobSub === sub) return;
+    State.cobSub = sub;
+    renderTabContent();
+    const tc = document.getElementById('tabContent');
+    if (tc) tc.scrollTop = 0;
+    scheduleWorkspaceSave(80);
+  }
   function renderCobranza() {
-    const overdueBadgeCount = (State.mailLog || []).filter((e: any) => getMailLogFinanceSla(e).overdue).length;
+    let overdueBadgeCount = 0;
+    for (const e of State.mailLog || []) {
+      if (!e?.finConfirmed && getMailLogFinanceSla(e).overdue) overdueBadgeCount++;
+    }
     const alertsBadge = overdueBadgeCount
       ? ` <span style="display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;font-size:10.5px;font-weight:800;line-height:1.25;background:${State.cobSub === 'ALERTAS' ? '#fff' : 'var(--red-bg)'};color:var(--red-text)">${overdueBadgeCount}</span>`
       : '';
-    const controlOverdueCount = (State.asesorLedger || []).filter((r: AsesorLedgerRow) => computeAsesorPayMetrics(r).overdue).length;
+    let controlOverdueCount = 0;
+    for (const r of (State.asesorLedger || []) as AsesorLedgerRow[]) {
+      if (isAsesorRowOverdue(r)) controlOverdueCount++;
+    }
     const controlBadge = controlOverdueCount
       ? ` <span style="display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;font-size:10.5px;font-weight:800;line-height:1.25;background:${State.cobSub === 'CONTROL' ? '#fff' : 'var(--red-bg)'};color:var(--red-text)">${controlOverdueCount}</span>`
       : '';
     const header = `
       <div class="legend-banner mod-banner-cobranza"><div class="mod-banner-left">${modIconTile('cobranza')}<div><b>Última carga (Cobranza):</b> <span style="color:var(--muted)">${esc(State.meta.cobMeta || '')}</span></div></div><span class="badge b-purple">Cobranza</span></div>
       <div class="seg-tabs cob-subtabs">
-        <button class="seg-tab ${State.cobSub === 'FILTRO' ? 'active' : ''}" onclick="State.cobSub='FILTRO';saveWorkspaceSnapshotNow();renderTabContent()">Documentos por Cobrar</button>
-        <button class="seg-tab ${State.cobSub === 'CORREO' ? 'active' : ''}" onclick="State.cobSub='CORREO';saveWorkspaceSnapshotNow();renderTabContent()">Tabla para Correo</button>
-        <button class="seg-tab ${State.cobSub === 'CONTROL' ? 'active' : ''}" onclick="State.cobSub='CONTROL';saveWorkspaceSnapshotNow();renderTabContent()">Control de Entregas${controlBadge}</button>
-        <button class="seg-tab ${State.cobSub === 'ALERTAS' ? 'active' : ''}" onclick="State.cobSub='ALERTAS';saveWorkspaceSnapshotNow();renderTabContent()">Alertas Finanzas${alertsBadge}</button>
+        <button type="button" class="seg-tab ${State.cobSub === 'FILTRO' ? 'active' : ''}" onclick="setCobSubTab('FILTRO')">Documentos por Cobrar</button>
+        <button type="button" class="seg-tab ${State.cobSub === 'CORREO' ? 'active' : ''}" onclick="setCobSubTab('CORREO')">Tabla para Correo</button>
+        <button type="button" class="seg-tab ${State.cobSub === 'CONTROL' ? 'active' : ''}" onclick="setCobSubTab('CONTROL')">Control de Entregas${controlBadge}</button>
+        <button type="button" class="seg-tab ${State.cobSub === 'ALERTAS' ? 'active' : ''}" onclick="setCobSubTab('ALERTAS')">Alertas Finanzas${alertsBadge}</button>
       </div>`;
 
     if (State.cobSub === 'CONTROL') {
@@ -5672,13 +5808,15 @@ async function copyTxt(){
     preserveScrollRender();
   }
   function updateMailDocSearchOnly() {
-    const area = document.getElementById('mailDocPickArea');
-    if (area) {
-      area.innerHTML = renderMailDocPickHtml();
-      scheduleWorkspaceSave();
-    } else {
-      preserveScrollRender();
-    }
+    debounceUi('mailDocSearch', () => {
+      const area = document.getElementById('mailDocPickArea');
+      if (area) {
+        area.innerHTML = renderMailDocPickHtml();
+        scheduleWorkspaceSave();
+      } else {
+        preserveScrollRender();
+      }
+    }, 110);
   }
   function shareCobSelected() {
     const selDocs = getSelectedCobDocs(State.receivables);
@@ -6157,25 +6295,27 @@ async function copyTxt(){
     }
   }
   function refreshMailLogListOnly() {
-    const listWrap = document.getElementById('mailLogListArea');
-    if (!listWrap) {
-      refreshMailLogAreaOnly();
-      return;
-    }
-    const {filtered, fDocs, fTotal, hasFilters, listHtml} = buildMailLogDynamicData();
-    const kpiEnv = document.getElementById('mailLogKpiEnv');
-    const kpiDocs = document.getElementById('mailLogKpiDocs');
-    const kpiTot = document.getElementById('mailLogKpiTot');
-    const clearWrap = document.getElementById('mailLogClearBtnWrap');
-    if (kpiEnv) kpiEnv.textContent = String(filtered.length);
-    if (kpiDocs) kpiDocs.textContent = String(fDocs);
-    if (kpiTot) kpiTot.textContent = money(fTotal);
-    if (clearWrap) {
-      clearWrap.innerHTML = hasFilters
-        ? `<button type="button" class="btn btn-sec btn-sm" style="width:100%;margin-bottom:8px" onclick="clearMailLogFilters()">✕ Limpiar filtros del concentrado</button>`
-        : '';
-    }
-    listWrap.innerHTML = listHtml;
+    debounceUi('mailLogList', () => {
+      const listWrap = document.getElementById('mailLogListArea');
+      if (!listWrap) {
+        refreshMailLogAreaOnly();
+        return;
+      }
+      const {filtered, fDocs, fTotal, hasFilters, listHtml} = buildMailLogDynamicData();
+      const kpiEnv = document.getElementById('mailLogKpiEnv');
+      const kpiDocs = document.getElementById('mailLogKpiDocs');
+      const kpiTot = document.getElementById('mailLogKpiTot');
+      const clearWrap = document.getElementById('mailLogClearBtnWrap');
+      if (kpiEnv) kpiEnv.textContent = String(filtered.length);
+      if (kpiDocs) kpiDocs.textContent = String(fDocs);
+      if (kpiTot) kpiTot.textContent = money(fTotal);
+      if (clearWrap) {
+        clearWrap.innerHTML = hasFilters
+          ? `<button type="button" class="btn btn-sec btn-sm" style="width:100%;margin-bottom:8px" onclick="clearMailLogFilters()">✕ Limpiar filtros del concentrado</button>`
+          : '';
+      }
+      listWrap.innerHTML = listHtml;
+    }, 120);
   }
   function extractMailResItems(mr: any): any[] {
     const exRows = Array.isArray(mr?.excelRows) ? mr.excelRows : [];
@@ -6259,34 +6399,91 @@ async function copyTxt(){
     mxHolidayCache.set(year, s);
     return s;
   }
+  const _bizHoursCache = new Map<string, number>();
+  function calcSingleDayBusinessMs(y: number, m: number, d: number, startMs: number, endMs: number, schedule: 'FINANCE' | 'WAREHOUSE'): number {
+    const dt = new Date(y, m, d, 0, 0, 0, 0);
+    const dow = dt.getDay();
+    if (dow < 1 || dow > 5) return 0;
+    const iso = `${y}-${pad2(m + 1)}-${pad2(d)}`;
+    if (getMexicoOfficialHolidays(y).has(iso)) return 0;
+    const endHour = schedule === 'WAREHOUSE' && dow === 5 ? 14 : 18;
+    const winStart = new Date(y, m, d, 8, 0, 0, 0).getTime();
+    const winEnd = new Date(y, m, d, endHour, 0, 0, 0).getTime();
+    const ovStart = Math.max(startMs, winStart);
+    const ovEnd = Math.min(endMs, winEnd);
+    return ovEnd > ovStart ? ovEnd - ovStart : 0;
+  }
   function calcBusinessHoursBetween(startMs: number, endMs: number, schedule: 'FINANCE' | 'WAREHOUSE'): number {
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0;
-    let totalMs = 0;
-    const cursor = new Date(startMs);
-    cursor.setHours(0, 0, 0, 0);
-    const endDay = new Date(endMs);
-    endDay.setHours(0, 0, 0, 0);
-    let guard = 0;
-    while (cursor.getTime() <= endDay.getTime() && guard < 3660) {
-      guard++;
-      const y = cursor.getFullYear();
-      const m = cursor.getMonth();
-      const d = cursor.getDate();
-      const dow = cursor.getDay();
-      if (dow >= 1 && dow <= 5) {
-        const iso = `${y}-${pad2(m + 1)}-${pad2(d)}`;
-        if (!getMexicoOfficialHolidays(y).has(iso)) {
-          const endHour = schedule === 'WAREHOUSE' && dow === 5 ? 14 : 18;
-          const winStart = new Date(y, m, d, 8, 0, 0, 0).getTime();
-          const winEnd = new Date(y, m, d, endHour, 0, 0, 0).getTime();
-          const ovStart = Math.max(startMs, winStart);
-          const ovEnd = Math.min(endMs, winEnd);
-          if (ovEnd > ovStart) totalMs += ovEnd - ovStart;
+    const cacheKey = `${schedule}|${Math.floor(startMs / 60000)}|${Math.floor(endMs / 60000)}`;
+    const cached = _bizHoursCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    const sDt = new Date(startMs);
+    const eDt = new Date(endMs);
+    const sY = sDt.getFullYear(), sM = sDt.getMonth(), sD = sDt.getDate();
+    const eY = eDt.getFullYear(), eM = eDt.getMonth(), eD = eDt.getDate();
+    const startUtcDay = Math.floor(Date.UTC(sY, sM, sD) / 86400000);
+    const endUtcDay = Math.floor(Date.UTC(eY, eM, eD) / 86400000);
+
+    let resultHours = 0;
+    if (startUtcDay === endUtcDay) {
+      resultHours = calcSingleDayBusinessMs(sY, sM, sD, startMs, endMs, schedule) / 3600000;
+    } else if (endUtcDay - startUtcDay <= 14) {
+      let totalMs = 0;
+      const cursor = new Date(sY, sM, sD, 0, 0, 0, 0);
+      const endDayMs = new Date(eY, eM, eD, 0, 0, 0, 0).getTime();
+      while (cursor.getTime() <= endDayMs) {
+        totalMs += calcSingleDayBusinessMs(cursor.getFullYear(), cursor.getMonth(), cursor.getDate(), startMs, endMs, schedule);
+        cursor.setDate(cursor.getDate() + 1);
+      }
+      resultHours = totalMs / 3600000;
+    } else {
+      // Partial first day + partial last day
+      let hrs =
+        (calcSingleDayBusinessMs(sY, sM, sD, startMs, endMs, schedule) +
+          calcSingleDayBusinessMs(eY, eM, eD, startMs, endMs, schedule)) /
+        3600000;
+      // Interior full calendar days [startUtcDay + 1 .. endUtcDay - 1]
+      const firstIntDay = startUtcDay + 1;
+      const lastIntDay = Math.min(endUtcDay - 1, startUtcDay + 3659);
+      const intDays = lastIntDay - firstIntDay + 1;
+      if (intDays > 0) {
+        const fullWeeks = Math.floor(intDays / 7);
+        const remDays = intDays % 7;
+        hrs += fullWeeks * (schedule === 'WAREHOUSE' ? 46 : 50);
+        // UTC day 0 (1970-01-01) was Thursday (dow=4)
+        const firstDow = ((firstIntDay + 4) % 7 + 7) % 7;
+        for (let i = 0; i < remDays; i++) {
+          const dow = (firstDow + i) % 7;
+          if (dow >= 1 && dow <= 5) {
+            hrs += schedule === 'WAREHOUSE' && dow === 5 ? 6 : 10;
+          }
+        }
+        const firstIntDt = new Date(firstIntDay * 86400000);
+        const lastIntDt = new Date(lastIntDay * 86400000);
+        const firstIso = `${firstIntDt.getUTCFullYear()}-${pad2(firstIntDt.getUTCMonth() + 1)}-${pad2(firstIntDt.getUTCDate())}`;
+        const lastIso = `${lastIntDt.getUTCFullYear()}-${pad2(lastIntDt.getUTCMonth() + 1)}-${pad2(lastIntDt.getUTCDate())}`;
+        const y0 = firstIntDt.getUTCFullYear();
+        const y1 = lastIntDt.getUTCFullYear();
+        for (let yr = y0; yr <= y1; yr++) {
+          getMexicoOfficialHolidays(yr).forEach((holIso) => {
+            if (holIso >= firstIso && holIso <= lastIso) {
+              const [hy, hm, hd] = holIso.split('-').map(Number);
+              const hDow = new Date(Date.UTC(hy, hm - 1, hd)).getUTCDay();
+              if (hDow >= 1 && hDow <= 5) {
+                hrs -= schedule === 'WAREHOUSE' && hDow === 5 ? 6 : 10;
+              }
+            }
+          });
         }
       }
-      cursor.setDate(d + 1);
+      resultHours = Math.max(0, hrs);
     }
-    return totalMs / 3600000;
+
+    if (_bizHoursCache.size > 2000) _bizHoursCache.clear();
+    _bizHoursCache.set(cacheKey, resultHours);
+    return resultHours;
   }
   function formatEffectiveHours(hrs: number): string {
     if (!Number.isFinite(hrs) || hrs <= 0) return '0h';
@@ -6322,18 +6519,18 @@ async function copyTxt(){
     badgeText: string;
     excelText: string;
   } {
-    const {hours, label} = getMailLogElapsedHours(e, 'FINANCE');
     if (e?.finConfirmed) {
       return {
         status: 'CONFIRMED',
         overdue: false,
-        hours,
-        hoursLabel: label,
+        hours: 0,
+        hoursLabel: 'Confirmado',
         badgeCls: 'b-ok',
         badgeText: '✓ Finanzas',
         excelText: 'Confirmado',
       };
     }
+    const {hours, label} = getMailLogElapsedHours(e, 'FINANCE');
     if (hours >= FINANCE_SLA_HOURS) {
       return {
         status: 'OVERDUE',
@@ -7105,9 +7302,10 @@ async function copyTxt(){
       String(State.mailLogFilterDoc || '').trim() ||
       (State.mailLogFilterFin && State.mailLogFilterFin !== 'ALL')
     );
+    const visibleMail = filtered.slice(0, 120);
     const listHtml = !filtered.length
       ? `<div class="empty-box" style="padding:18px 12px">${all.length ? 'Sin envíos que coincidan con los filtros.' : 'Aún no hay envíos registrados. Se guardan automáticamente al usar <b>Enviar por Outlook</b>.'}</div>`
-      : filtered
+      : visibleMail
           .map((e: any) => {
             const items = Array.isArray(e.items) ? e.items : [];
             const tot = computeMailLogTotal(e);
@@ -7141,18 +7339,38 @@ async function copyTxt(){
               </div>
             </div>`;
           })
-          .join('');
+          .join('') +
+        (filtered.length > visibleMail.length
+          ? `<div style="text-align:center;font-size:11.5px;color:var(--muted);padding:8px">Mostrando ${visibleMail.length} de ${filtered.length} envíos. Usa los filtros de mes, cliente o entrega para acotar.</div>`
+          : '');
     return {all, filtered, fDocs, fTotal, hasFilters, listHtml};
   }
   function renderMailLogPanelHtml(): string {
     const {all, filtered, fDocs, fTotal, hasFilters, listHtml} = buildMailLogDynamicData();
-    const months = Array.from(new Set<string>(all.map((e: any) => String(e.date || '').slice(0, 7)).filter(Boolean))).sort().reverse();
+    const monthsSet = new Set<string>();
     const dayDate = State.mailLogDayReportDate || todayISO();
-    const dayCount = all.filter((e: any) => e.date === dayDate).length;
-    const overdueEntries = all.filter((e: any) => getMailLogFinanceSla(e).overdue);
-    const pendingEntries = all.filter((e: any) => getMailLogFinanceSla(e).status === 'PENDING');
-    const confirmedEntries = all.filter((e: any) => e.finConfirmed);
-    const overdueTotal = overdueEntries.reduce((s: number, e: any) => s + computeMailLogTotal(e), 0);
+    let dayCount = 0;
+    let overdueCount = 0;
+    let pendingCount = 0;
+    let confirmedCount = 0;
+    let overdueTotal = 0;
+    for (const e of all) {
+      const m = String(e.date || '').slice(0, 7);
+      if (m) monthsSet.add(m);
+      if (e.date === dayDate) dayCount++;
+      if (e.finConfirmed) {
+        confirmedCount++;
+      } else {
+        const sla = getMailLogFinanceSla(e);
+        if (sla.overdue) {
+          overdueCount++;
+          overdueTotal += computeMailLogTotal(e);
+        } else {
+          pendingCount++;
+        }
+      }
+    }
+    const months = Array.from(monthsSet).sort().reverse();
     const finFilter = String(State.mailLogFilterFin || 'ALL').toUpperCase();
     const syncBadge = isMailLogSyncing
       ? `<span class="badge b-warn">⏳ Respaldando...</span>`
@@ -7162,10 +7380,10 @@ async function copyTxt(){
           ? `<span class="badge b-ok">☁️ Drive OK</span>`
           : `<span class="badge b-neutral">Sin respaldo aún</span>`;
 
-    const overdueAlertBanner = overdueEntries.length
+    const overdueAlertBanner = overdueCount
       ? `<div class="subcard" style="background:var(--red-bg);border-color:var(--red-text);margin-bottom:10px;padding:9px 11px">
           <div style="font-size:12.5px;font-weight:800;color:var(--red-text);margin-bottom:4px">
-            🚨 ${overdueEntries.length} ${overdueEntries.length === 1 ? 'envío con más de 24 h' : 'envíos con más de 24 h'} sin confirmar por Finanzas · ${money(overdueTotal)}
+            🚨 ${overdueCount} ${overdueCount === 1 ? 'envío con más de 24 h' : 'envíos con más de 24 h'} sin confirmar por Finanzas · ${money(overdueTotal)}
           </div>
           <div class="grid-2" style="margin-top:6px">
             <button type="button" class="btn btn-sec btn-sm" style="min-height:30px;font-size:11px;border-color:var(--red-text);color:var(--red-text)" onclick="State.mailLogOpen=true;State.mailLogFilterFin='OVERDUE';refreshMailLogAreaOnly()">Ver vencidos (+24h)</button>
@@ -7181,7 +7399,7 @@ async function copyTxt(){
           <div style="font-size:11.5px;color:var(--muted)">Histórico único editable · ${esc(State.mailLogMeta?.lastBackupStatus || 'Local · listo para respaldar en Drive')}</div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-          ${overdueEntries.length ? `<span class="badge b-err">🚨 ${overdueEntries.length} +24h</span>` : ''}
+          ${overdueCount ? `<span class="badge b-err">🚨 ${overdueCount} +24h</span>` : ''}
           ${syncBadge}
           <button type="button" class="btn btn-sec btn-sm" style="min-height:30px;padding:3px 9px;font-size:11px" onclick="State.mailLogOpen=!State.mailLogOpen;refreshMailLogAreaOnly()">${State.mailLogOpen ? 'Ocultar' : `Ver (${all.length})`}</button>
         </div>
@@ -7198,9 +7416,9 @@ async function copyTxt(){
       </div>
       <div class="chip-scroll" style="margin-bottom:8px">
         <button type="button" class="chip ${finFilter === 'ALL' ? 'active' : ''}" onclick="State.mailLogFilterFin='ALL';refreshMailLogAreaOnly()">Todos (${all.length})</button>
-        <button type="button" class="chip ${finFilter === 'OVERDUE' ? 'active' : ''}" onclick="State.mailLogFilterFin='OVERDUE';refreshMailLogAreaOnly()">⚠️ +24h (${overdueEntries.length})</button>
-        <button type="button" class="chip ${finFilter === 'PENDING' ? 'active' : ''}" onclick="State.mailLogFilterFin='PENDING';refreshMailLogAreaOnly()">⏳ En tiempo (${pendingEntries.length})</button>
-        <button type="button" class="chip ${finFilter === 'CONFIRMED' ? 'active' : ''}" onclick="State.mailLogFilterFin='CONFIRMED';refreshMailLogAreaOnly()">✓ Confirmados (${confirmedEntries.length})</button>
+        <button type="button" class="chip ${finFilter === 'OVERDUE' ? 'active' : ''}" onclick="State.mailLogFilterFin='OVERDUE';refreshMailLogAreaOnly()">⚠️ +24h (${overdueCount})</button>
+        <button type="button" class="chip ${finFilter === 'PENDING' ? 'active' : ''}" onclick="State.mailLogFilterFin='PENDING';refreshMailLogAreaOnly()">⏳ En tiempo (${pendingCount})</button>
+        <button type="button" class="chip ${finFilter === 'CONFIRMED' ? 'active' : ''}" onclick="State.mailLogFilterFin='CONFIRMED';refreshMailLogAreaOnly()">✓ Confirmados (${confirmedCount})</button>
       </div>
       <div class="subcard" style="border-color:var(--cyan);margin-bottom:10px">
         <label class="field-lbl" style="margin-bottom:6px">Cierre del Día (PDF / Imagen HD)</label>
@@ -7300,6 +7518,7 @@ async function copyTxt(){
                 : 'No hay registros en este filtro.'
           }</div>`
         : filtered
+            .slice(0, 120)
             .map(({e, sla, total, items}) => {
               const cliSummary = Array.from(new Set(items.map((it: any) => `${it.clientCode} ${it.clientName}`.trim()).filter(Boolean))).join(', ');
               const docsSummary = items.map((it: any) => String(it.docNumber || '').trim()).filter(Boolean).join(', ');
@@ -7343,7 +7562,10 @@ async function copyTxt(){
                 </div>
               </div>`;
             })
-            .join('');
+            .join('') +
+          (filtered.length > 120
+            ? `<div style="text-align:center;font-size:11.5px;color:var(--muted);padding:8px">Mostrando 120 de ${filtered.length} alertas. Usa el buscador para filtrar más rápido.</div>`
+            : '');
 
     return {
       all,
@@ -7364,21 +7586,23 @@ async function copyTxt(){
     if (el) el.innerHTML = renderFinanceAlertsPanelHtml();
   }
   function refreshFinAlertsListOnly() {
-    const listWrap = document.getElementById('finAlertsListWrap');
-    if (!listWrap) {
-      refreshFinAlertsAreaOnly();
-      return;
-    }
-    const {filtered, filteredTotal, listHtml} = buildFinanceAlertsDynamicData();
-    const metaEl = document.getElementById('finAlertsSummaryLine');
-    if (metaEl) {
-      metaEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'envío mostrado' : 'envíos mostrados'} · ${money(filteredTotal)}`;
-    }
-    const clearBtn = document.getElementById('finAlertsClearSearchBtn');
-    if (clearBtn) {
-      clearBtn.classList.toggle('hidden', !String(State.finAlertsSearch || '').trim());
-    }
-    listWrap.innerHTML = listHtml;
+    debounceUi('finAlertsList', () => {
+      const listWrap = document.getElementById('finAlertsListWrap');
+      if (!listWrap) {
+        refreshFinAlertsAreaOnly();
+        return;
+      }
+      const {filtered, filteredTotal, listHtml} = buildFinanceAlertsDynamicData();
+      const metaEl = document.getElementById('finAlertsSummaryLine');
+      if (metaEl) {
+        metaEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'envío mostrado' : 'envíos mostrados'} · ${money(filteredTotal)}`;
+      }
+      const clearBtn = document.getElementById('finAlertsClearSearchBtn');
+      if (clearBtn) {
+        clearBtn.classList.toggle('hidden', !String(State.finAlertsSearch || '').trim());
+      }
+      listWrap.innerHTML = listHtml;
+    }, 120);
   }
   function clearFinAlertsSearch() {
     State.finAlertsSearch = '';
@@ -7751,21 +7975,23 @@ async function copyTxt(){
     if (el) el.innerHTML = renderEnvGuideAlertsPanelHtml();
   }
   function refreshEnvAlertsListOnly() {
-    const wrap = document.getElementById('envAlertsListWrap');
-    if (!wrap) {
-      refreshEnvAlertsAreaOnly();
-      return;
-    }
-    const {filtered, filteredTotal, listHtml} = buildEnvGuideAlertsDynamicData();
-    const metaEl = document.getElementById('envAlertsSummaryLine');
-    if (metaEl) {
-      metaEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'pedido mostrado' : 'pedidos mostrados'} · ${money(filteredTotal)}`;
-    }
-    const clearBtn = document.getElementById('envAlertsClearSearchBtn');
-    if (clearBtn) {
-      clearBtn.classList.toggle('hidden', !String(State.envAlertsSearch || '').trim());
-    }
-    wrap.innerHTML = listHtml;
+    debounceUi('envAlertsList', () => {
+      const wrap = document.getElementById('envAlertsListWrap');
+      if (!wrap) {
+        refreshEnvAlertsAreaOnly();
+        return;
+      }
+      const {filtered, filteredTotal, listHtml} = buildEnvGuideAlertsDynamicData();
+      const metaEl = document.getElementById('envAlertsSummaryLine');
+      if (metaEl) {
+        metaEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'pedido mostrado' : 'pedidos mostrados'} · ${money(filteredTotal)}`;
+      }
+      const clearBtn = document.getElementById('envAlertsClearSearchBtn');
+      if (clearBtn) {
+        clearBtn.classList.toggle('hidden', !String(State.envAlertsSearch || '').trim());
+      }
+      wrap.innerHTML = listHtml;
+    }, 120);
   }
   function clearEnvAlertsSearch() {
     State.envAlertsSearch = '';
@@ -9284,17 +9510,27 @@ async function copyTxt(){
     setTimeout(() => document.getElementById('clearCliPinInput')?.focus(), 80);
   }
   async function verifyPinAndClearClients() {
-    const pin = ((document.getElementById('clearCliPinInput') as HTMLInputElement)?.value || '').trim();
     const errEl = document.getElementById('clearCliPinErr');
+    const lockSec = getPinLockoutRemainingSec();
+    if (lockSec > 0) {
+      if (errEl) errEl.textContent = `Demasiados intentos. Espera ${lockSec} s e intenta de nuevo.`;
+      return;
+    }
+    const pin = ((document.getElementById('clearCliPinInput') as HTMLInputElement)?.value || '').trim();
     if (!pin) {
       if (errEl) errEl.textContent = 'Ingresa tu PIN para autorizar la limpieza';
       return;
     }
-    const ok = pin === ADMIN_MASTER_PIN || (State.auth.pinHash && (await verifyPinSecure(pin, State.auth.pinHash)));
+    const ok = timingSafeEqualStr(pin, ADMIN_MASTER_PIN) || (State.auth.pinHash && (await verifyPinSecure(pin, State.auth.pinHash)));
     if (!ok) {
-      if (errEl) errEl.textContent = 'PIN incorrecto. No se limpió la cartera.';
+      const waitSec = recordPinFailure();
+      if (errEl) {
+        errEl.textContent =
+          waitSec > 0 ? `PIN incorrecto. Espera ${waitSec} s antes de reintentar.` : 'PIN incorrecto. No se limpió la cartera.';
+      }
       return;
     }
+    resetPinFailures();
     State.clients = [];
     State.exSingleCli = '';
     State.exBatchCli = '';
@@ -9333,17 +9569,27 @@ async function copyTxt(){
     setTimeout(() => document.getElementById('purgePinInput')?.focus(), 80);
   }
   async function verifyPinAndPurge() {
-    const pin = ((document.getElementById('purgePinInput') as HTMLInputElement)?.value || '').trim();
     const errEl = document.getElementById('purgePinErr');
+    const lockSec = getPinLockoutRemainingSec();
+    if (lockSec > 0) {
+      if (errEl) errEl.textContent = `Demasiados intentos. Espera ${lockSec} s e intenta de nuevo.`;
+      return;
+    }
+    const pin = ((document.getElementById('purgePinInput') as HTMLInputElement)?.value || '').trim();
     if (!pin) {
       if (errEl) errEl.textContent = 'Ingresa tu PIN para autorizar la depuración';
       return;
     }
-    const ok = pin === ADMIN_MASTER_PIN || (State.auth.pinHash && (await verifyPinSecure(pin, State.auth.pinHash)));
+    const ok = timingSafeEqualStr(pin, ADMIN_MASTER_PIN) || (State.auth.pinHash && (await verifyPinSecure(pin, State.auth.pinHash)));
     if (!ok) {
-      if (errEl) errEl.textContent = 'PIN incorrecto. No se depuraron los datos.';
+      const waitSec = recordPinFailure();
+      if (errEl) {
+        errEl.textContent =
+          waitSec > 0 ? `PIN incorrecto. Espera ${waitSec} s antes de reintentar.` : 'PIN incorrecto. No se depuraron los datos.';
+      }
       return;
     }
+    resetPinFailures();
     State.inventory = [];
     State.receivables = [];
     State.shipments = [];
@@ -9869,7 +10115,6 @@ async function copyTxt(){
     if (dow < 1 || dow > 5) return;
     if (now.getHours() < 9) return;
     if (State.meta.autoSync9amDate === todayISO()) return;
-    if (isSessionValid() && State.auth?.isDemo) return;
     if (isDriveSyncing) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     await syncFromDrive(true, {auto9am: true});
@@ -9961,7 +10206,7 @@ async function copyTxt(){
         const syncNotifPrefs = getNotifPrefs();
         if (syncNotifPrefs.enabled && syncNotifPrefs.sync9am) {
           void sendSystemNotification({
-            title: 'MD SUITE MCL V5.3',
+            title: 'MD SUITE MCL V5.5',
             body: buildMorningSyncMessage(updatedCount, syncStamp),
             tag: 'md-sync-9am',
             tab: 'cargas',
@@ -10067,7 +10312,6 @@ async function copyTxt(){
   }
   async function syncClientsFromDriveAvance() {
     if (isClientsSyncing) return;
-    if (State.auth?.isDemo) return toast('En Modo Demo no se sincroniza la cartera desde Drive');
     const targetAdvisor = resolveActiveAdvisor();
     if (!targetAdvisor) return toast('Tu usuario no tiene un asesor asignado configurado');
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -10275,7 +10519,7 @@ async function copyTxt(){
     openModal(`
       <div class="sec-head"><h3 class="sec-title">INFORMACIÓN DE LA APLICACIÓN</h3><button class="btn btn-sec btn-sm" onclick="closeModal()">✕</button></div>
       <div class="subcard">
-        <div style="display:flex;justify-content:space-between"><span>Nombre</span><b>MD SUITE MCL V5.3</b></div><div class="divider"></div>
+        <div style="display:flex;justify-content:space-between"><span>Nombre</span><b>MD SUITE MCL V5.5</b></div><div class="divider"></div>
         <div style="display:flex;justify-content:space-between"><span>Marca</span><b>Refacciones MD</b></div><div class="divider"></div>
         <div style="display:flex;justify-content:space-between"><span>Usuario Activo</span><b class="mono">${esc(activeUserSignature())}</b></div><div class="divider"></div>
         <div style="display:flex;justify-content:space-between"><span>Asesor Asignado</span><b>${esc(formatActiveAdvisorLabel())}</b></div><div class="divider"></div>
@@ -10347,7 +10591,14 @@ async function copyTxt(){
       </div>`);
   }
   function unlockAdminKeyGen() {
-    if ((document.getElementById('adminPinIn') as HTMLInputElement).value.trim() !== ADMIN_MASTER_PIN) return toast('PIN de administrador incorrecto');
+    const lockSec = getPinLockoutRemainingSec();
+    if (lockSec > 0) return toast(`Demasiados intentos. Espera ${lockSec} s e intenta de nuevo.`);
+    const entered = (document.getElementById('adminPinIn') as HTMLInputElement).value.trim();
+    if (!timingSafeEqualStr(entered, ADMIN_MASTER_PIN)) {
+      const waitSec = recordPinFailure();
+      return toast(waitSec > 0 ? `PIN de administrador incorrecto. Espera ${waitSec} s.` : 'PIN de administrador incorrecto');
+    }
+    resetPinFailures();
     document.getElementById('adminLockBox')?.classList.add('hidden');
     document.getElementById('adminKeyGenBox')?.classList.remove('hidden');
     toast('Generador de llaves desbloqueado');
@@ -10370,7 +10621,7 @@ async function copyTxt(){
     (window as any)._genMsg = msg;
     (window as any)._genDoc = {
       title: 'Llave de Activación Autorizada',
-      subtitle: 'Credencial de Acceso · MD SUITE MCL V5.3',
+      subtitle: 'Credencial de Acceso · MD SUITE MCL V5.5',
       badge: u,
       filenameBase: buildDocFilename('LLA', u),
       text: msg,
@@ -10419,6 +10670,18 @@ async function copyTxt(){
   async function saveWorkbookXlsx(wb: any, filename: string, xlsxLibArg?: any) {
     const xlsxLib = xlsxLibArg || (await loadXlsxLib().catch(() => null));
     if (!xlsxLib) return toast('No se pudo cargar el módulo Excel');
+    // Neutralizar posible inyección de fórmulas en cualquier celda de texto exportada
+    for (const sName of wb?.SheetNames || []) {
+      const ws = wb?.Sheets?.[sName];
+      if (!ws || typeof ws !== 'object') continue;
+      for (const addr of Object.keys(ws)) {
+        if (addr.startsWith('!')) continue;
+        const cell = ws[addr];
+        if (cell && cell.t === 's' && typeof cell.v === 'string') {
+          cell.v = sanitizeSpreadsheetCell(cell.v);
+        }
+      }
+    }
     const out = xlsxLib.write(wb, {bookType: 'xlsx', type: 'array'});
     const blob = new Blob([out], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -10434,7 +10697,6 @@ async function copyTxt(){
     toggleSoundQuick,
     toggleSoundPref,
     submitLogin,
-    startDemoSession,
     dismissWelcomeCard,
     switchLoginView,
     togglePinVis,
@@ -10443,6 +10705,8 @@ async function copyTxt(){
     completeActivation,
     logoutSession,
     selectTab,
+    setCobSubTab,
+    saveWorkspaceSnapshotNow,
     renderTabContent,
     processBatchQuote,
     addToPublicCart,
@@ -10646,7 +10910,10 @@ async function copyTxt(){
     const noBuy = getNoPurchaseClientsInfo();
     const guides = getTodayGuidesSummary();
     const ledger = Array.isArray(State.asesorLedger) ? State.asesorLedger : [];
-    const overdue48 = ledger.filter((r: AsesorLedgerRow) => computeAsesorPayMetrics(r).overdue).length;
+    let overdue48 = 0;
+    for (const r of ledger as AsesorLedgerRow[]) {
+      if (isAsesorRowOverdue(r)) overdue48++;
+    }
 
     if (prefs.sync9am && State.meta.autoSync9amDate === today) {
       items.push({
@@ -10732,14 +10999,15 @@ async function copyTxt(){
       });
     }
 
-    if (prefs.backupErrors && State.asesorMeta?.lastSyncError) {
+    if (prefs.backupErrors && (State.asesorMeta?.lastSyncError || State.asesorMeta?.pendingSync)) {
       items.push({
         id: 'backupError',
         icon: '☁️',
         tone: 'err',
         title: 'Respaldo de Asesor pendiente en nube',
-        desc: String(State.asesorMeta.lastSyncError).slice(0, 110),
-        tab: 'asesor',
+        desc: String(State.asesorMeta.lastSyncError || State.asesorMeta.lastCloudStatus || 'Cambios locales pendientes de sincronizar').slice(0, 110),
+        tab: 'cobranza',
+        action: 'ASESOR_CONTROL',
       });
     }
 
@@ -10775,7 +11043,6 @@ async function copyTxt(){
     const prefs = getNotifPrefs();
     if (!prefs.enabled) return;
     if (!isMxBusinessDay()) return;
-    if (isSessionValid() && State.auth?.isDemo) return;
 
     const now = new Date();
     const hr = now.getHours();
@@ -10826,6 +11093,8 @@ async function copyTxt(){
     if (action === 'ASESOR_OVERDUE') {
       State.cobSub = 'CONTROL';
       State.asesorFilterStatus = 'OVERDUE';
+    } else if (action === 'ASESOR_CONTROL') {
+      State.cobSub = 'CONTROL';
     } else if (action === 'ASESOR_JORNADA') {
       State.asesorSub = 'JORNADA';
     } else if (action === 'ENV_ALERTAS') {
@@ -10841,7 +11110,7 @@ async function copyTxt(){
       await refreshAndroidScheduledNotifications();
       toast('✅ Notificaciones activadas correctamente');
       void sendSystemNotification({
-        title: 'MD SUITE MCL V5.3',
+        title: 'MD SUITE MCL V5.5',
         body: 'Notificaciones activadas: recibirás tus recordatorios hábiles de 9:00 a.m., 10:00 a.m. y 6:00 p.m.',
         tag: 'md-notif-enabled',
         tab: 'asesor',
@@ -10870,12 +11139,9 @@ async function copyTxt(){
 
   function toggleNotifPref(key: keyof NotificationPrefs) {
     const cur = getNotifPrefs();
-    const next = saveNotifPrefs({[key]: !cur[key]} as Partial<NotificationPrefs>);
+    saveNotifPrefs({[key]: !cur[key]} as Partial<NotificationPrefs>);
     updateNotificationBellBadge();
     void refreshAndroidScheduledNotifications();
-    if (next.enabled && key === 'enabled') {
-      void refreshAndroidScheduledNotifications();
-    }
     openNotificationsModal();
   }
 

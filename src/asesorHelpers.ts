@@ -11,6 +11,7 @@ import {
   sortTasksByPriorityAndDue,
   type AsesorTask,
 } from './asesorTasksHelper';
+import {sanitizeSpreadsheetCell} from './shareDocument';
 
 export type AsesorStatus =
   | 'NUEVO'
@@ -201,25 +202,34 @@ export const ASESOR_SHEET_HEADERS = [
 ];
 
 export function buildAsesorAppsScriptCode(token: string, advisorLabel = 'Asesor'): string {
-  const safeToken = String(token || '').replace(/'/g, '');
-  const safeAdvisor = String(advisorLabel || 'Asesor').replace(/'/g, '').trim() || 'Asesor';
+  const safeTokenJson = JSON.stringify(String(token || '').trim());
+  const safeAdvisorJson = JSON.stringify(String(advisorLabel || 'Asesor').trim() || 'Asesor');
   return `// =========================================================================
-// MD SUITE MCL V5.3 · Google Sheets Control de Entregas + Respaldo 9:00 p.m.
+// MD SUITE MCL V5.5 · Google Sheets Control de Entregas + Respaldo 9:00 p.m.
 // Pega este código en tu proyecto actual de Google Apps Script (sin borrar doGet).
 // Luego: Implementar -> Administrar implementaciones -> Editar -> Nueva versión.
 // Para activar el respaldo diario automático a las 9:00 p.m.:
 //   Ejecuta UNA sola vez la función instalarRespaldoDiario9PM().
 // =========================================================================
 
-var MD_TOKEN = '${safeToken}';
+var MD_TOKEN = ${safeTokenJson};
 var MD_BACKUP_FOLDER = 'MD_SUITE_RESPALDOS';
 var MD_SNAPSHOT_FOLDER = 'Respaldos_Tablero';
 var MD_SHEET_NAME = 'Control_Entregas_Asesor';
-var MD_ADVISOR = '${safeAdvisor}';
+var MD_ADVISOR = ${safeAdvisorJson};
 
 function mdJson_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+function mdSafeCell_(val) {
+  if (typeof val !== 'string') return val;
+  var trimmed = val.replace(/^\\s+/, '');
+  if (/^[=+\\-@\\t\\r]/.test(trimmed) && !/^-\\d+(?:[.,]\\d+)?$/.test(trimmed)) {
+    return "'" + val;
+  }
+  return val;
 }
 
 function mdGetFolder_(name, parent) {
@@ -264,7 +274,7 @@ function mdGetOrCreateAsesorSheet_() {
 
 function mdBuildTableroSheet_(tb) {
   var now = new Date();
-  tb.getRange('A1:J1').merge().setValue('MD SUITE MCL V5.3  |  TABLERO DE CONTROL DE ENTREGAS')
+  tb.getRange('A1:J1').merge().setValue('MD SUITE MCL V5.5  |  TABLERO DE CONTROL DE ENTREGAS')
     .setBackground('#091E3A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(13);
   tb.getRange('A2:J2').merge().setValue(MD_ADVISOR.toUpperCase())
     .setBackground('#0B5ED7').setFontColor('#FFFFFF').setFontWeight('bold');
@@ -279,9 +289,9 @@ function mdBuildTableroSheet_(tb) {
   tb.getRange('A6:D6').merge().setValue('1. RESUMEN EJECUTIVO DEL MES').setBackground('#102E56').setFontColor('#FFFFFF').setFontWeight('bold');
   tb.getRange('A7:D7').setValues([['Indicador', 'Entregas', 'Monto ($ MXN)', '% del Total']]).setFontWeight('bold').setBackground('#EEF2F7');
   tb.getRange('A8').setValue('Total Entregas del Mes');
-  var dtExpr = 'IF(ISNUMBER(BD_Entregas!G2:G5000),BD_Entregas!G2:G5000,IFERROR(DATEVALUE(BD_Entregas!G2:G5000),0))';
-  tb.getRange('B8').setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!B2:B5000<>""))');
-  tb.getRange('C8').setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!B2:B5000<>"")*(IFERROR(VALUE(BD_Entregas!H2:H5000),0)))');
+  var dtExpr = 'IF(ISNUMBER(BD_Entregas!G2:G50000),BD_Entregas!G2:G50000,IFERROR(DATEVALUE(BD_Entregas!G2:G50000),0))';
+  tb.getRange('B8').setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!B2:B50000<>""))');
+  tb.getRange('C8').setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!B2:B50000<>"")*(IFERROR(VALUE(BD_Entregas!H2:H50000),0)))');
   tb.getRange('D8').setFormula('=IF(C8=0,0,1)');
 
   var kpiDefs = [
@@ -292,13 +302,13 @@ function mdBuildTableroSheet_(tb) {
   ];
   kpiDefs.forEach(function(k) {
     tb.getRange('A' + k[2]).setValue(k[0]);
-    tb.getRange('B' + k[2]).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!J2:J5000="' + k[1] + '"))');
-    tb.getRange('C' + k[2]).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!J2:J5000="' + k[1] + '")*(IFERROR(VALUE(BD_Entregas!H2:H5000),0)))');
+    tb.getRange('B' + k[2]).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!J2:J50000="' + k[1] + '"))');
+    tb.getRange('C' + k[2]).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!J2:J50000="' + k[1] + '")*(IFERROR(VALUE(BD_Entregas!H2:H50000),0)))');
     tb.getRange('D' + k[2]).setFormula('=IF($C$8=0,0,C' + k[2] + '/$C$8)');
   });
   tb.getRange('A13').setValue('Vencidas (>48h hábiles)');
-  tb.getRange('B13').setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!O2:O5000="SÍ"))');
-  tb.getRange('C13').setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!O2:O5000="SÍ")*(IFERROR(VALUE(BD_Entregas!H2:H5000),0)))');
+  tb.getRange('B13').setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!O2:O50000="SÍ"))');
+  tb.getRange('C13').setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!O2:O50000="SÍ")*(IFERROR(VALUE(BD_Entregas!H2:H50000),0)))');
   tb.getRange('D13').setFormula('=IF($C$8=0,0,C13/$C$8)');
   tb.getRange('C8:C13').setNumberFormat('$#,##0.00');
   tb.getRange('D8:D13').setNumberFormat('0.0%');
@@ -309,8 +319,8 @@ function mdBuildTableroSheet_(tb) {
   sts.forEach(function(st, i) {
     var r = 17 + i;
     tb.getRange('A' + r).setValue(st);
-    tb.getRange('B' + r).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!J2:J5000="' + st + '"))');
-    tb.getRange('C' + r).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!J2:J5000="' + st + '")*(IFERROR(VALUE(BD_Entregas!H2:H5000),0)))');
+    tb.getRange('B' + r).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!J2:J50000="' + st + '"))');
+    tb.getRange('C' + r).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=B4)*(YEAR(' + dtExpr + ')=D4)*(BD_Entregas!J2:J50000="' + st + '")*(IFERROR(VALUE(BD_Entregas!H2:H50000),0)))');
     tb.getRange('D' + r).setFormula('=IF($C$8=0,0,C' + r + '/$C$8)');
   });
   tb.getRange('C17:C23').setNumberFormat('$#,##0.00');
@@ -322,8 +332,8 @@ function mdBuildTableroSheet_(tb) {
   meses.forEach(function(mn, i) {
     var r = 27 + i;
     tb.getRange('A' + r).setValue(mn);
-    tb.getRange('B' + r).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=' + (i + 1) + ')*(YEAR(' + dtExpr + ')=$D$4)*(BD_Entregas!J2:J5000<>"Cancelado")*(BD_Entregas!B2:B5000<>""))');
-    tb.getRange('C' + r).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=' + (i + 1) + ')*(YEAR(' + dtExpr + ')=$D$4)*(BD_Entregas!J2:J5000<>"Cancelado")*(IFERROR(VALUE(BD_Entregas!H2:H5000),0)))');
+    tb.getRange('B' + r).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=' + (i + 1) + ')*(YEAR(' + dtExpr + ')=$D$4)*(BD_Entregas!J2:J50000<>"Cancelado")*(BD_Entregas!B2:B50000<>""))');
+    tb.getRange('C' + r).setFormula('=SUMPRODUCT((MONTH(' + dtExpr + ')=' + (i + 1) + ')*(YEAR(' + dtExpr + ')=$D$4)*(BD_Entregas!J2:J50000<>"Cancelado")*(IFERROR(VALUE(BD_Entregas!H2:H50000),0)))');
   });
   tb.getRange('C27:C38').setNumberFormat('$#,##0.00');
 
@@ -372,30 +382,30 @@ function mdRowToObj_(arr) {
 function mdObjToRow_(o) {
   return [
     o.seq || 0,
-    o.docNumber || '',
-    o.serie || '',
-    o.clientCode || '',
-    o.clientName || '',
-    o.branch || '',
-    o.docDate || '',
+    mdSafeCell_(String(o.docNumber || '')),
+    mdSafeCell_(String(o.serie || '')),
+    mdSafeCell_(String(o.clientCode || '')),
+    mdSafeCell_(String(o.clientName || '')),
+    mdSafeCell_(String(o.branch || '')),
+    mdSafeCell_(String(o.docDate || '')),
     Number(o.amount) || 0,
-    o.reference || '',
-    o.statusLabel || 'Nuevo',
-    o.statusOrigin || 'AUTO',
-    o.sentClientAt || '',
-    o.paySentAt || '',
+    mdSafeCell_(String(o.reference || '')),
+    mdSafeCell_(String(o.statusLabel || 'Nuevo')),
+    mdSafeCell_(String(o.statusOrigin || 'AUTO')),
+    mdSafeCell_(String(o.sentClientAt || '')),
+    mdSafeCell_(String(o.paySentAt || '')),
     o.payElapsedHours === '' || o.payElapsedHours == null ? '' : Number(o.payElapsedHours),
     o.overdue48h ? 'SÍ' : 'NO',
     o.finConfirmed ? 'SÍ' : 'NO',
-    o.finCutDate || '',
-    o.factura || '',
-    o.guide || '',
-    o.carrier || '',
-    o.guideDate || '',
+    mdSafeCell_(String(o.finCutDate || '')),
+    mdSafeCell_(String(o.factura || '')),
+    mdSafeCell_(String(o.guide || '')),
+    mdSafeCell_(String(o.carrier || '')),
+    mdSafeCell_(String(o.guideDate || '')),
     o.guideElapsedHours === '' || o.guideElapsedHours == null ? '' : Number(o.guideElapsedHours),
-    o.notes || '',
-    o.updatedAt || new Date().toISOString(),
-    o.editedIn || 'APP'
+    mdSafeCell_(String(o.notes || '')),
+    mdSafeCell_(String(o.updatedAt || new Date().toISOString())),
+    mdSafeCell_(String(o.editedIn || 'APP'))
   ];
 }
 
@@ -407,9 +417,12 @@ function doPost(e) {
     // 1) Respaldo de Concentrado de Envíos de Correo (.xlsx)
     if (body.action === 'uploadMailLog') {
       var folder = mdGetFolder_(MD_BACKUP_FOLDER);
-      var fname = body.filename || 'Concentrado_Envios_Correo_MD.xlsx';
-      var mime = body.mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-      var blob = Utilities.newBlob(Utilities.base64Decode(body.base64 || ''), mime, fname);
+      var rawFname = String(body.filename || 'Concentrado_Envios_Correo_MD.xlsx').replace(/[\\\\/]+/g, '_').replace(/[^A-Za-z0-9_.\\-]/g, '_').slice(0, 120);
+      var fname = rawFname || 'Concentrado_Envios_Correo_MD.xlsx';
+      var b64 = String(body.base64 || '');
+      if (!b64 || b64.length > 20 * 1024 * 1024) return mdJson_({ ok: false, error: 'Archivo invalido o excede limite' });
+      var mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      var blob = Utilities.newBlob(Utilities.base64Decode(b64), mime, fname);
       var files = folder.getFilesByName(fname);
       var old = files.hasNext() ? files.next() : null;
       var created = folder.createFile(blob);
@@ -592,20 +605,20 @@ function mdGetOrCreateTasksSheet_(ss) {
 function mdTaskObjToRow_(t) {
   return [
     Number(t.seq) || 0,
-    String(t.id || ''),
-    String(t.linkType || 'CLIENTE'),
-    String(t.clientCode || ''),
-    String(t.clientName || ''),
-    String(t.category || 'OTRO'),
-    String(t.title || ''),
-    String(t.priority || 'MEDIA'),
-    String(t.status || 'PENDIENTE'),
-    String(t.dueDate || ''),
-    String(t.createdAt || ''),
-    String(t.completedAt || ''),
-    String(t.notes || ''),
-    String(t.updatedAt || new Date().toISOString()),
-    String(t.editedIn || 'APP'),
+    mdSafeCell_(String(t.id || '')),
+    mdSafeCell_(String(t.linkType || 'CLIENTE')),
+    mdSafeCell_(String(t.clientCode || '')),
+    mdSafeCell_(String(t.clientName || '')),
+    mdSafeCell_(String(t.category || 'OTRO')),
+    mdSafeCell_(String(t.title || '')),
+    mdSafeCell_(String(t.priority || 'MEDIA')),
+    mdSafeCell_(String(t.status || 'PENDIENTE')),
+    mdSafeCell_(String(t.dueDate || '')),
+    mdSafeCell_(String(t.createdAt || '')),
+    mdSafeCell_(String(t.completedAt || '')),
+    mdSafeCell_(String(t.notes || '')),
+    mdSafeCell_(String(t.updatedAt || new Date().toISOString())),
+    mdSafeCell_(String(t.editedIn || 'APP')),
     t.deleted ? 'SÍ' : 'NO'
   ];
 }
@@ -648,7 +661,7 @@ function mdRefreshJornadaSummary_(ss, taskRows) {
   var forToday = objs.filter(function(t) { return t.status !== 'COMPLETADA' && t.status !== 'CANCELADA' && t.dueDate === today; });
   var doneToday = objs.filter(function(t) { return t.status === 'COMPLETADA' && String(t.completedAt || '').slice(0, 10) === today; });
   var aoa = [
-    ['MD SUITE MCL V5.3 · JORNADA DE HOY', today],
+    ['MD SUITE MCL V5.5 · JORNADA DE HOY', today],
     ['Asesor', MD_ADVISOR],
     ['Vencidas (arrastre automático)', overdue.length],
     ['Pendientes para hoy', forToday.length],
@@ -812,8 +825,9 @@ function sendDailyGuidesReminder6PM() {
     var vals = bd.getRange(2, 1, bd.getLastRow() - 1, 25).getValues();
     vals.forEach(function(r) {
       var st = String(r[9] || '').toUpperCase();
-      var gDate = String(r[15] || '');
-      if (st === 'PAGADO' || st === 'PLAN_PISO') pendingGuides++;
+      var rawGDate = r[20];
+      var gDate = rawGDate instanceof Date ? Utilities.formatDate(rawGDate, tz, 'yyyy-MM-dd') : String(rawGDate || '');
+      if (st === 'PAGADO' || st === 'PLAN_PISO' || st.indexOf('PLAN PISO') !== -1) pendingGuides++;
       if (gDate.indexOf(today) === 0) todaySentGuides++;
     });
   }
@@ -905,7 +919,7 @@ export function buildAsesorExcelWorkbook(
   const overdueAmt = overdueRows.reduce((s, r) => s + Number(r.amount || 0), 0);
 
   const summaryAoa: any[][] = [
-    ['MD SUITE MCL V5.3  |  TABLERO DE CONTROL DE ENTREGAS'],
+    ['MD SUITE MCL V5.5  |  TABLERO DE CONTROL DE ENTREGAS'],
     [String(advisorLabel || 'ASESOR').toUpperCase()],
     [],
     ['MES:', selMonth, 'AÑO:', selYear, 'PERIODO:', `${ASESOR_MONTH_NAMES[selMonth - 1] || selMonth} ${selYear}`],
@@ -967,12 +981,13 @@ export function buildAsesorExcelWorkbook(
     ]),
   ];
 
+  const sanitizeAoa = (aoa: any[][]) => aoa.map((r) => (Array.isArray(r) ? r.map(sanitizeSpreadsheetCell) : r));
   const wb = xlsxLib.utils.book_new();
-  const wsSummary = xlsxLib.utils.aoa_to_sheet(summaryAoa);
+  const wsSummary = xlsxLib.utils.aoa_to_sheet(sanitizeAoa(summaryAoa));
   wsSummary['!cols'] = [{wch: 30}, {wch: 12}, {wch: 18}, {wch: 15}, {wch: 12}, {wch: 20}];
   xlsxLib.utils.book_append_sheet(wb, wsSummary, 'TABLERO');
 
-  const wsBd = xlsxLib.utils.aoa_to_sheet(bdAoa);
+  const wsBd = xlsxLib.utils.aoa_to_sheet(sanitizeAoa(bdAoa));
   wsBd['!cols'] = [
     {wch: 10}, {wch: 14}, {wch: 11}, {wch: 12}, {wch: 32}, {wch: 18}, {wch: 12}, {wch: 14},
     {wch: 22}, {wch: 24}, {wch: 12}, {wch: 20}, {wch: 20}, {wch: 16}, {wch: 12}, {wch: 12},
@@ -989,7 +1004,7 @@ export function buildAsesorExcelWorkbook(
   const jDone = liveTasks.filter((t) => classifyTaskForJornada(t, safeToday) === 'DONE_TODAY');
 
   const jornadaAoa: any[][] = [
-    ['MD SUITE MCL V5.3  |  JORNADA DE HOY', safeToday],
+    ['MD SUITE MCL V5.5  |  JORNADA DE HOY', safeToday],
     ['Asesor:', String(advisorLabel || 'ASESOR').toUpperCase()],
     ['Vencidas (arrastre):', jOverdue.length, 'Para hoy:', jToday.length, 'Completadas hoy:', jDone.length],
     [],
@@ -1031,7 +1046,7 @@ export function buildAsesorExcelWorkbook(
       t.notes,
     ]),
   ];
-  const wsJornada = xlsxLib.utils.aoa_to_sheet(jornadaAoa);
+  const wsJornada = xlsxLib.utils.aoa_to_sheet(sanitizeAoa(jornadaAoa));
   wsJornada['!cols'] = [
     {wch: 16}, {wch: 14}, {wch: 10}, {wch: 16}, {wch: 11}, {wch: 28}, {wch: 30}, {wch: 14}, {wch: 14}, {wch: 30},
   ];
@@ -1058,7 +1073,7 @@ export function buildAsesorExcelWorkbook(
       t.deleted ? 'SÍ' : 'NO',
     ]),
   ];
-  const wsTasks = xlsxLib.utils.aoa_to_sheet(tasksAoa);
+  const wsTasks = xlsxLib.utils.aoa_to_sheet(sanitizeAoa(tasksAoa));
   wsTasks['!cols'] = [
     {wch: 10}, {wch: 18}, {wch: 11}, {wch: 12}, {wch: 28}, {wch: 16}, {wch: 30}, {wch: 10},
     {wch: 14}, {wch: 14}, {wch: 20}, {wch: 20}, {wch: 30}, {wch: 20}, {wch: 10}, {wch: 10},

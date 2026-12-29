@@ -129,10 +129,18 @@ export function formatShortDateEs(input?: any): string {
   return `${String(now.getDate()).padStart(2, '0')}${ES_SHORT_MONTHS[now.getMonth()]}${String(now.getFullYear()).slice(-2)}`;
 }
 
+export function sanitizeSpreadsheetCell(value: any): any {
+  if (typeof value !== 'string') return value;
+  const trimmedStart = value.trimStart();
+  if (/^[=+\-@\t\r]/.test(trimmedStart) && !/^-\d+(?:[.,]\d+)?$/.test(trimmedStart)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
 function extractUserToken(userSignature: string): string {
   const sig = String(userSignature || '').trim();
   if (!sig) return 'LOCAL';
-  if (/demo/i.test(sig)) return 'DEMO';
   const paren = sig.match(/\(([^)]+)\)\s*$/);
   const raw = paren ? paren[1] : sig;
   return (
@@ -370,12 +378,17 @@ export function renderSharePngDataUrl(doc: ShareDocPayload): {dataUrl: string; f
   const cardH = cardInnerCursor + footerH + 10;
   const totalH = OUTER_PAD * 2 + cardH;
 
-  // --- 2. Crear Canvas HD 2x ---
+  // --- 2. Crear Canvas HD (con tope seguro de píxeles para iOS Safari / Android WebView) ---
+  const MAX_CANVAS_PIXELS = 12_000_000;
+  const MAX_CANVAS_HEIGHT = 8192;
+  const maxScaleByPixels = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, W * totalH));
+  const maxScaleByHeight = MAX_CANVAS_HEIGHT / Math.max(1, totalH);
+  const safeScale = Math.max(0.75, Math.min(SCALE, maxScaleByPixels, maxScaleByHeight));
   const canvas = document.createElement('canvas');
-  canvas.width = W * SCALE;
-  canvas.height = totalH * SCALE;
+  canvas.width = Math.round(W * safeScale);
+  canvas.height = Math.round(totalH * safeScale);
   const ctx = canvas.getContext('2d')!;
-  ctx.scale(SCALE, SCALE);
+  ctx.scale(safeScale, safeScale);
 
   // Outer background
   ctx.fillStyle = '#EEF2F7';
@@ -423,7 +436,7 @@ export function renderSharePngDataUrl(doc: ShareDocPayload): {dataUrl: string; f
   const textX = badgeX + 70;
   ctx.fillStyle = '#38BDF8';
   ctx.font = `800 12px ${FONT_BODY}`;
-  ctx.fillText('REFACCIONES MD  ·  MD SUITE MCL V5.3', textX, cardTop + 32);
+  ctx.fillText('REFACCIONES MD  ·  MD SUITE MCL V5.5', textX, cardTop + 32);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `800 26px ${FONT_HEAD}`;
@@ -672,7 +685,7 @@ export function renderSharePngDataUrl(doc: ShareDocPayload): {dataUrl: string; f
 
   ctx.textAlign = 'right';
   ctx.font = `700 11.5px ${FONT_BODY}`;
-  ctx.fillText('MD SUITE MCL V5.3 · Refacciones MD', INNER_X + INNER_W, y + 25);
+  ctx.fillText('MD SUITE MCL V5.5 · Refacciones MD', INNER_X + INNER_W, y + 25);
 
   return {
     dataUrl: canvas.toDataURL('image/png', 1.0),
@@ -741,7 +754,7 @@ export async function generateSharePdfBlob(doc: ShareDocPayload): Promise<{blob:
   pdf.setTextColor(56, 189, 248);
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(7.5);
-  pdf.text('REFACCIONES MD  ·  MD SUITE MCL V5.3', tx, margin + 7.5);
+  pdf.text('REFACCIONES MD  ·  MD SUITE MCL V5.5', tx, margin + 7.5);
 
   pdf.setTextColor(255, 255, 255);
   pdf.setFont('helvetica', 'bold');
@@ -1023,7 +1036,8 @@ export function generateShareExcelBlob(doc: ShareDocPayload, xlsxLib: any): {blo
   if (!xlsxLib || !doc.excelSheets || !doc.excelSheets.length) return null;
   const wb = xlsxLib.utils.book_new();
   doc.excelSheets.forEach((sheet, idx) => {
-    const ws = xlsxLib.utils.aoa_to_sheet(sheet.rows);
+    const safeRows = sheet.rows.map((r) => (Array.isArray(r) ? r.map(sanitizeSpreadsheetCell) : r));
+    const ws = xlsxLib.utils.aoa_to_sheet(safeRows);
     const colCount = sheet.rows.reduce((m, r) => Math.max(m, r.length), 0);
     const colsMeta = Array.from({length: colCount}, (_, ci) => {
       let maxLen = 10;

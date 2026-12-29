@@ -15,6 +15,7 @@ const DEFAULT_SOUND_PREFS: SoundPrefs = {
 };
 
 const TAB_BODY_FREQS: Record<string, number> = {
+  asesor: 392.0,
   existencias: 415.3,
   cobranza: 440.0,
   envios: 466.16,

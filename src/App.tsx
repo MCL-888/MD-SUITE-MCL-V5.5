@@ -19,14 +19,14 @@ export default function App() {
 
   return (
     <>
-      {/* ==================== 1. LOGIN / ACTIVATION / DEMO GATE ==================== */}
+      {/* ==================== 1. LOGIN / ACTIVATION GATE ==================== */}
       <div id="loginGate" className="login-wrap hidden">
         <div className="login-col">
           <div className="hero-navy">
             <div className="md-badge hero-logo">MD</div>
             <div style={{flex: 1, minWidth: 0}}>
               <div className="head-font" style={{fontSize: '22px', fontWeight: 800, letterSpacing: '.5px'}}>
-                MD SUITE MCL V5.3
+                MD SUITE MCL V5.5
               </div>
               <div style={{fontSize: '12.5px', color: '#93C5FD', fontWeight: 500}}>
                 Refacciones MD · Acceso y Activación Local
@@ -48,7 +48,7 @@ export default function App() {
             <div className="sec-head">
               <h2 className="sec-title">Iniciar Sesión</h2>
               <span id="loginStatusBadge" className="badge b-ok">
-                Master / Demo
+                Acceso Local
               </span>
             </div>
             <p id="loginSubtitle" style={{fontSize: '12.5px', color: 'var(--muted)', margin: '0 0 12px 0'}}></p>
@@ -91,16 +91,16 @@ export default function App() {
               style={{width: '100%', marginBottom: '8px'}}
               onClick={() => w().submitLogin?.()}
             >
-              Entrar a MD SUITE MCL V5.3
+              Entrar a MD SUITE MCL V5.5
             </button>
-            <div className="grid-2">
-              <button type="button" className="btn btn-sec" onClick={() => w().startDemoSession?.()}>
-                ▶ Modo Demo (2h)
-              </button>
-              <button type="button" className="btn btn-sec" onClick={() => w().switchLoginView?.(true)}>
-                🔑 Activar Llave
-              </button>
-            </div>
+            <button
+              type="button"
+              className="btn btn-sec"
+              style={{width: '100%'}}
+              onClick={() => w().switchLoginView?.(true)}
+            >
+              🔑 Activar Llave
+            </button>
           </div>
 
           {/* Initial Activation Card */}
@@ -201,14 +201,14 @@ export default function App() {
             >
               🔑 Activar Aplicación y Guardar PIN
             </button>
-            <div className="grid-2">
-              <button type="button" className="btn btn-sec" onClick={() => w().startDemoSession?.()}>
-                Probar Demo (2h)
-              </button>
-              <button type="button" className="btn btn-sec" onClick={() => w().switchLoginView?.(false)}>
-                Volver a Login
-              </button>
-            </div>
+            <button
+              type="button"
+              className="btn btn-sec"
+              style={{width: '100%'}}
+              onClick={() => w().switchLoginView?.(false)}
+            >
+              Volver a Login
+            </button>
           </div>
         </div>
       </div>
@@ -219,7 +219,7 @@ export default function App() {
           <div className="brand-row">
             <div className="md-badge">MD</div>
             <div style={{minWidth: 0}}>
-              <div className="brand-title">MD SUITE MCL V5.3</div>
+              <div className="brand-title">MD SUITE MCL V5.5</div>
               <div className="brand-subrow">
                 <span id="topUserBadge" className="user-pill">
                   Local

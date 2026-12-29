@@ -1,5 +1,5 @@
 {
-  "name": "MD SUITE MCL V5.0 · Refacciones MD",
+  "name": "MD SUITE MCL V5.5 · Refacciones MD",
   "description": "Suite operativa offline para existencias, cobranza, envíos, ventas y cartera de Refacciones MD.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
