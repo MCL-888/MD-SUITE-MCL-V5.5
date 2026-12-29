@@ -657,23 +657,24 @@ body:has(.pwa-update-banner) .toast{
 
 /* Módulo Asesor · Control de Entregas Visual */
 .asesor-hero{
-  background:linear-gradient(135deg,#091E3A 0%,#0F3D5E 58%,#0F766E 100%);
-  color:#fff;border-radius:16px;padding:14px 16px;margin-bottom:12px;
+  background:var(--surface);color:var(--text);
+  border:1px solid var(--border);border-left:6px solid #0F766E;
+  border-radius:var(--radius);padding:13px 15px;margin-bottom:10px;
   display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;
-  box-shadow:0 10px 26px rgba(9,30,58,.18);
 }
-.asesor-hero-title{font-family:var(--font-head);font-size:21px;font-weight:800;letter-spacing:.3px;line-height:1.1}
-.asesor-hero-sub{font-size:12px;color:#BAE6FD;margin-top:3px}
+.asesor-hero.cob-control-hero{border-left-color:var(--purple)}
+.asesor-hero-title{font-family:var(--font-head);font-size:19px;font-weight:800;letter-spacing:.25px;line-height:1.15;color:var(--text)}
+.asesor-hero-sub{font-size:12px;color:var(--muted);margin-top:3px}
 .asesor-month-step{
-  display:inline-flex;align-items:center;gap:4px;background:rgba(255,255,255,.12);
-  border:1px solid rgba(255,255,255,.22);border-radius:12px;padding:3px;
+  display:inline-flex;align-items:center;gap:4px;background:var(--surface-subtle);
+  border:1px solid var(--border);border-radius:12px;padding:3px;
 }
 .asesor-month-btn{
-  width:32px;height:32px;border-radius:9px;border:0;background:transparent;color:#fff;
+  width:32px;height:32px;border-radius:9px;border:0;background:transparent;color:var(--text);
   font-size:16px;font-weight:800;cursor:pointer;display:grid;place-items:center;
 }
-.asesor-month-btn:hover{background:rgba(255,255,255,.16)}
-.asesor-month-lbl{font-family:var(--font-head);font-weight:800;font-size:14.5px;min-width:118px;text-align:center;color:#fff}
+.asesor-month-btn:hover{background:var(--cyan-soft);color:var(--primary)}
+.asesor-month-lbl{font-family:var(--font-head);font-weight:800;font-size:14.5px;min-width:118px;text-align:center;color:var(--text)}
 .asesor-actions-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .asesor-kpi-grid{
   display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:9px;margin-bottom:12px;
@@ -785,10 +786,10 @@ body:has(.pwa-update-banner) .toast{
 .seg-tab.active .asesor-tab-badge{background:rgba(255,255,255,.28);color:#fff}
 .jornada-progress-track{
   width:100%;max-width:340px;height:8px;border-radius:999px;
-  background:rgba(255,255,255,.22);overflow:hidden;margin-top:8px;
+  background:var(--surface-subtle);border:1px solid var(--border);overflow:hidden;margin-top:8px;
 }
 .jornada-progress-fill{
-  height:100%;border-radius:999px;background:linear-gradient(90deg,#5EEAD4,#34D399);
+  height:100%;border-radius:999px;background:linear-gradient(90deg,var(--primary),var(--green));
   transition:width .35s cubic-bezier(.22,1,.36,1);
 }
 .jornada-kpi-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -878,7 +879,7 @@ body:has(.pwa-update-banner) .toast{
 .cli-card-link{cursor:pointer;transition:transform .12s,box-shadow .15s,border-color .15s}
 .cli-card-link:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(9,30,58,.09)}
 .cli-card-link:active{transform:scale(.99)}
-.cli360-hero{background:linear-gradient(135deg,#091E3A 0%,#103966 55%,#15803D 100%)}
+.cli360-hero{border-left-color:var(--green)}
 .cli360-match-list{
   display:flex;flex-direction:column;gap:4px;max-height:210px;overflow-y:auto;
   margin-top:6px;padding:6px;border-radius:12px;background:var(--surface-subtle);border:1px solid var(--border);

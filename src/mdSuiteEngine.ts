@@ -2976,7 +2976,7 @@ export function initMdSuite() {
     const safeSheetHref = safeHttpsUrl(State.asesorMeta.sheetUrl);
 
     return `
-      <div class="asesor-hero">
+      <div class="asesor-hero cob-control-hero">
         <div style="min-width:0">
           <div class="asesor-hero-title">Centro de Control · ${esc(getAsesorAdvisorName())}</div>
           <div class="asesor-hero-sub">Base acumulativa sin borrado · ${State.asesorLedger.length} entregas históricas · Neto mes: ${money(netAmt)}</div>
@@ -10011,17 +10011,17 @@ async function copyTxt(){
       ${selectorHtml}
       <div class="asesor-hero cli360-hero">
         <div style="min-width:0;flex:1">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px">
-            <span class="mono" style="font-size:12px;font-weight:800;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.16)">${esc(code)}</span>
-            <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,.22);color:#BAE6FD">${partPct}% cartera</span>
-            <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.12)">${Number(selClient.branchCount) || salesRows.length || 1} suc.</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px">
+            <span class="badge b-info mono">${esc(code)}</span>
+            <span class="badge b-ok">${partPct}% cartera</span>
+            <span class="badge b-neutral">${Number(selClient.branchCount) || salesRows.length || 1} suc.</span>
           </div>
           <div class="asesor-hero-title">${esc(selClient.name)}</div>
           <div class="asesor-hero-sub">${esc(selClient.clientType || 'Sin tipo')} · ${esc(selClient.state || 'Sin estado')}${selClient.municipality && selClient.municipality !== 'SIN MUNICIPIO' ? ` (${esc(selClient.municipality)})` : ''}</div>
         </div>
         <div class="asesor-actions-bar">
           <button type="button" class="btn btn-green btn-sm" onclick="shareViaSystemMenu(window._cli360Share,'Vista 360° · ${esc(code)}',window._cli360ShareDoc)">📤 Compartir 360°</button>
-          <button type="button" class="btn btn-sec btn-sm" style="background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.28)" data-code="${esc(code)}" onclick="openAsesorTaskModal('','TAREAS',this.dataset.code)">+ Tarea</button>
+          <button type="button" class="btn btn-sec btn-sm" data-code="${esc(code)}" onclick="openAsesorTaskModal('','TAREAS',this.dataset.code)">+ Tarea</button>
         </div>
       </div>
 
