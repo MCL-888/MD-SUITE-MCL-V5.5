@@ -324,6 +324,14 @@ export function initMdSuite() {
     dgExpand: false,
     dgExpanded: new Set(),
 
+    cliSub: 'CARTERA',
+    cli360Code: '',
+    cli360Section: 'ALL',
+    cli360Search: '',
+    cli360Recent: [] as string[],
+    cli360VenExpand: false,
+    cli360ShowAllCob: false,
+    cli360ShowAllEnv: false,
     cliMode: 'NONE',
     cliType: 'ALL',
     cliState: 'ALL',
@@ -839,6 +847,14 @@ export function initMdSuite() {
     State.dgDesc = true;
     State.dgExpand = false;
     State.dgExpanded = new Set();
+    State.cliSub = 'CARTERA';
+    State.cli360Code = '';
+    State.cli360Section = 'ALL';
+    State.cli360Search = '';
+    State.cli360Recent = [];
+    State.cli360VenExpand = false;
+    State.cli360ShowAllCob = false;
+    State.cli360ShowAllEnv = false;
     State.cliMode = 'NONE';
     State.cliType = 'ALL';
     State.cliState = 'ALL';
@@ -929,6 +945,10 @@ export function initMdSuite() {
       dgDesc: !!State.dgDesc,
       dgExpand: !!State.dgExpand,
       dgExpanded: State.dgExpanded instanceof Set ? Array.from(State.dgExpanded).slice(0, 500) : [],
+      cliSub: State.cliSub,
+      cli360Code: State.cli360Code,
+      cli360Section: State.cli360Section,
+      cli360Recent: Array.isArray(State.cli360Recent) ? State.cli360Recent.slice(0, 6) : [],
       cliMode: State.cliMode,
       cliType: State.cliType,
       cliState: State.cliState,
@@ -1044,6 +1064,10 @@ export function initMdSuite() {
       if (typeof ws.dgDesc === 'boolean') State.dgDesc = ws.dgDesc;
       if (typeof ws.dgExpand === 'boolean') State.dgExpand = ws.dgExpand;
       if (Array.isArray(ws.dgExpanded)) State.dgExpanded = new Set(ws.dgExpanded.filter((x: any) => typeof x === 'string'));
+      if (['CARTERA', 'VISTA360'].includes(ws.cliSub)) State.cliSub = ws.cliSub;
+      if (typeof ws.cli360Code === 'string') State.cli360Code = ws.cli360Code;
+      if (['ALL', 'VENTAS', 'COBRANZA', 'ENVIOS', 'TAREAS'].includes(ws.cli360Section)) State.cli360Section = ws.cli360Section;
+      if (Array.isArray(ws.cli360Recent)) State.cli360Recent = ws.cli360Recent.filter((x: any) => typeof x === 'string').slice(0, 6);
       if (['NONE', 'TOP', 'TYPE', 'GEO', 'LEVELS'].includes(ws.cliMode)) State.cliMode = ws.cliMode;
       if (typeof ws.cliType === 'string') State.cliType = ws.cliType;
       if (typeof ws.cliState === 'string') State.cliState = ws.cliState;
@@ -3361,9 +3385,10 @@ export function initMdSuite() {
     `;
   }
 
-  function openAsesorTaskModal(taskId = '', _context = 'TAREAS') {
+  function openAsesorTaskModal(taskId = '', _context = 'TAREAS', presetClientCode = '') {
     const existing = taskId ? (State.asesorTasks || []).find((t: AsesorTask) => t.id === taskId && !t.deleted) : null;
     const todayIso = todayISO();
+    const initialClientCode = existing ? (existing.clientCode || '') : String(presetClientCode || '');
     const linkType: AsesorTaskLinkType = existing ? existing.linkType : 'CLIENTE';
     const cat: AsesorTaskCategory = existing ? existing.category : 'LLAMADA';
     const prio: AsesorTaskPriority = existing ? existing.priority : 'MEDIA';
@@ -3391,7 +3416,7 @@ export function initMdSuite() {
 
       <div id="taskClientWrap" class="${linkType === 'MOTODRIVE' ? 'hidden' : ''}" style="margin-bottom:8px">
         <label class="field-lbl">Cliente de tu cartera</label>
-        <select id="taskClientSel" class="sel">${clientOptionsHtml(existing?.clientCode || '')}</select>
+        <select id="taskClientSel" class="sel">${clientOptionsHtml(initialClientCode)}</select>
       </div>
 
       <div class="grid-2" style="margin-bottom:8px">
@@ -9333,8 +9358,18 @@ async function copyTxt(){
       ],
     } satisfies ShareDocPayload;
 
+    const cliBanner = `<div class="legend-banner mod-banner-clientes"><div class="mod-banner-left">${modIconTile('clientes')}<div><b>Clientes y Vista 360°:</b> <span style="color:var(--muted)">${esc(State.meta.cliUpdated || 'Precargada')}</span></div></div><span class="badge b-ok">${State.clients.length} clientes</span></div>
+      <div class="seg-tabs" style="margin-bottom:10px">
+        <button type="button" class="seg-tab ${State.cliSub !== 'VISTA360' ? 'active' : ''}" onclick="setCliSubTab('CARTERA')">📊 Cartera</button>
+        <button type="button" class="seg-tab ${State.cliSub === 'VISTA360' ? 'active' : ''}" onclick="setCliSubTab('VISTA360')">🎯 Vista 360°${State.cli360Code ? ` · ${esc(State.cli360Code)}` : ''}</button>
+      </div>`;
+
+    if (State.cliSub === 'VISTA360') {
+      return cliBanner + renderCliente360(sMap, totalPort);
+    }
+
     return `
-      <div class="legend-banner mod-banner-clientes"><div class="mod-banner-left">${modIconTile('clientes')}<div><b>Cartera de Clientes:</b> <span style="color:var(--muted)">${esc(State.meta.cliUpdated || 'Precargada')}</span></div></div><span class="badge b-ok">${State.clients.length} clientes</span></div>
+      ${cliBanner}
       <div class="card green">
         <div class="sec-head"><h3 class="sec-title">Análisis de Cartera de Clientes</h3><span class="badge b-ok">${State.clients.length} clientes</span></div>
         <div class="chip-scroll">
@@ -9364,7 +9399,7 @@ async function copyTxt(){
       </div>
       ${
         State.cliMode === 'NONE'
-          ? `<div class="empty-box">Selecciona un filtro de análisis arriba para consultar tu cartera vinculada con Ventas.</div>`
+          ? `<div class="empty-box">Selecciona un filtro de análisis arriba para consultar tu cartera vinculada con Ventas, o cambia a <b>🎯 Vista 360°</b> para ver el expediente completo de un cliente.</div>`
           : `
         <div class="kpi-row">
           <div class="kpi-box"><div class="kpi-val">${disp.length}</div><div class="kpi-lbl">Clientes</div></div>
@@ -9375,9 +9410,9 @@ async function copyTxt(){
         <div class="card-grid-3">
         ${disp
           .map(
-            (m, i) => `<div class="card ${m.facturado > 50000 ? 'green' : m.facturado >= 5000 ? 'cyan' : 'amber'}">
+            (m, i) => `<div class="card cli-card-link ${m.facturado > 50000 ? 'green' : m.facturado >= 5000 ? 'cyan' : 'amber'}" data-code="${esc(m.client.code)}" onclick="openClient360(this.dataset.code)" title="Abrir Vista 360°">
           <div style="display:flex;justify-content:space-between;gap:8px">
-            <div style="min-width:0"><b class="mono" style="color:var(--primary)">#${i + 1} · ${esc(m.client.code)}</b> <span class="badge b-info">${pctInt(m.facturado, totalPort)}% cartera</span> <span class="badge b-neutral">${m.branches} ${m.branches === 1 ? 'suc.' : 'suc.'}</span><div style="font-weight:700;margin-top:3px">${esc(m.client.name)}</div><div style="font-size:12px;color:var(--muted)">${esc(m.client.clientType)} · ${esc(m.client.state)}${m.client.municipality && m.client.municipality !== 'SIN MUNICIPIO' ? ` (${esc(m.client.municipality)})` : ''}</div></div>
+            <div style="min-width:0"><b class="mono" style="color:var(--primary)">#${i + 1} · ${esc(m.client.code)}</b> <span class="badge b-info">${pctInt(m.facturado, totalPort)}% cartera</span> <span class="badge b-neutral">${m.branches} suc.</span><div style="font-weight:700;margin-top:3px">${esc(m.client.name)}</div><div style="font-size:12px;color:var(--muted)">${esc(m.client.clientType)} · ${esc(m.client.state)}${m.client.municipality && m.client.municipality !== 'SIN MUNICIPIO' ? ` (${esc(m.client.municipality)})` : ''}</div><div style="font-size:11px;color:var(--primary);font-weight:700;margin-top:5px">🎯 Ver Vista 360° →</div></div>
             <div style="text-align:right;flex-shrink:0"><div style="font-size:10px;font-weight:700;color:var(--muted)">${m.hasSales ? 'FACTURADO' : 'PROM. BASE'}</div><div class="head-font" style="font-weight:800;font-size:18px;color:var(--primary)">${money(m.facturado)}</div></div>
           </div>
         </div>`,
@@ -9385,6 +9420,567 @@ async function copyTxt(){
           .join('')}
         </div>`
       }`;
+  }
+
+  function setCliSubTab(sub: 'CARTERA' | 'VISTA360') {
+    if (sub !== 'CARTERA' && sub !== 'VISTA360') return;
+    if (State.cliSub === sub) return;
+    State.cliSub = sub;
+    renderTabContent();
+    scheduleWorkspaceSave(80);
+  }
+
+  function openClient360(code: string) {
+    const clean = normalizeClientCode(code);
+    if (!clean) return;
+    State.tab = 'clientes';
+    State.cliSub = 'VISTA360';
+    State.cli360Code = clean;
+    State.cli360Search = '';
+    State.cli360VenExpand = false;
+    State.cli360ShowAllCob = false;
+    State.cli360ShowAllEnv = false;
+    const prev = Array.isArray(State.cli360Recent) ? State.cli360Recent.filter((c: string) => c !== clean) : [];
+    State.cli360Recent = [clean, ...prev].slice(0, 6);
+    renderNavigation();
+    renderTabContent();
+    const tc = document.getElementById('tabContent');
+    if (tc) tc.scrollTop = 0;
+    scheduleWorkspaceSave(80);
+  }
+
+  function setCli360Section(sec: 'ALL' | 'VENTAS' | 'COBRANZA' | 'ENVIOS' | 'TAREAS') {
+    if (!['ALL', 'VENTAS', 'COBRANZA', 'ENVIOS', 'TAREAS'].includes(sec)) return;
+    State.cli360Section = sec;
+    renderTabContent();
+    scheduleWorkspaceSave(80);
+  }
+
+  function buildCli360MatchesHtml(): string {
+    const q = norm(State.cli360Search || '');
+    if (!q) return '';
+    const hits = getSortedClients()
+      .filter((c: any) => norm(`${c.code} ${c.name} ${c.state || ''}`).includes(q))
+      .slice(0, 8);
+    if (!hits.length) {
+      return `<div style="font-size:12px;color:var(--muted);padding:6px 2px">Sin coincidencias para "${esc(State.cli360Search)}".</div>`;
+    }
+    return `<div class="cli360-match-list">${hits
+      .map(
+        (c: any) => `<button type="button" class="cli360-match-item ${State.cli360Code === c.code ? 'active' : ''}" data-code="${esc(c.code)}" onclick="openClient360(this.dataset.code)">
+          <span class="mono" style="font-weight:800;color:var(--primary)">${esc(c.code)}</span>
+          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-weight:600">${esc(c.name)}</span>
+          <span style="font-size:11px;color:var(--muted);flex-shrink:0">${esc(c.state || '')}</span>
+        </button>`,
+      )
+      .join('')}</div>`;
+  }
+
+  const refreshCli360SearchOnly = debounceUi(() => {
+    const el = document.getElementById('cli360MatchesBox');
+    if (el) el.innerHTML = buildCli360MatchesHtml();
+  }, 110);
+
+  function openClientInCobranza(code: string) {
+    const clean = normalizeClientCode(code);
+    if (!clean) return;
+    State.tab = 'cobranza';
+    State.cobSub = 'FILTRO';
+    State.cobPeriod = 'ALL';
+    State.cobSearch = clean;
+    renderNavigation();
+    runCobFilter(true);
+    const tc = document.getElementById('tabContent');
+    if (tc) tc.scrollTop = 0;
+    scheduleWorkspaceSave(80);
+  }
+
+  function openClientInEnvios(code: string) {
+    const clean = normalizeClientCode(code);
+    if (!clean) return;
+    State.tab = 'envios';
+    State.envSub = 'BUSQUEDA';
+    State.envPeriod = 'ALL';
+    State.envCarrier = 'ALL';
+    State.envSearch = clean;
+    renderNavigation();
+    applyEnvFilter();
+    const tc = document.getElementById('tabContent');
+    if (tc) tc.scrollTop = 0;
+    scheduleWorkspaceSave(80);
+  }
+
+  function openClientInVentas(code: string) {
+    const clean = normalizeClientCode(code);
+    if (!clean) return;
+    State.tab = 'ventas';
+    State.venSub = 'MAIN';
+    State.venQ = clean;
+    State.venType = 'ALL';
+    State.venAmt = 'ALL';
+    renderNavigation();
+    renderTabContent();
+    const tc = document.getElementById('tabContent');
+    if (tc) tc.scrollTop = 0;
+    scheduleWorkspaceSave(80);
+  }
+
+  function renderCliente360(sMap: Map<string, any[]>, totalPort: number): string {
+    const sortedClients = getSortedClients();
+    const recentCodes: string[] = (Array.isArray(State.cli360Recent) ? State.cli360Recent : []).filter((code: string) =>
+      sortedClients.some((c: any) => c.code === code),
+    );
+    const selClient = sortedClients.find((c: any) => c.code === State.cli360Code) || null;
+
+    const selectorHtml = `
+      <div class="card green" style="margin-bottom:10px">
+        <div class="sec-head" style="margin-bottom:6px">
+          <h3 class="sec-title">🎯 Expediente Vista 360° del Cliente</h3>
+          <span class="badge b-info">Ventas · Cobranza · Envíos · Tareas</span>
+        </div>
+        <div class="grid-2" style="margin-bottom:6px">
+          <div>
+            <label class="field-lbl">Buscar cliente rápido</label>
+            <input class="inp" type="search" placeholder="Código, nombre o estado..." value="${esc(State.cli360Search || '')}" oninput="State.cli360Search=this.value;refreshCli360SearchOnly()" />
+          </div>
+          <div>
+            <label class="field-lbl">Seleccionar de cartera</label>
+            <select class="sel" onchange="if(this.value)openClient360(this.value)">${clientOptionsHtml(selClient?.code || '', '-- Selecciona un cliente --', '')}</select>
+          </div>
+        </div>
+        <div id="cli360MatchesBox">${buildCli360MatchesHtml()}</div>
+        ${
+          recentCodes.length
+            ? `<div style="margin-top:6px"><span style="font-size:11px;font-weight:700;color:var(--muted);margin-right:6px">Recientes:</span><div class="chip-scroll" style="margin-top:4px;margin-bottom:0">${recentCodes
+                .map((code) => {
+                  const rc = sortedClients.find((x: any) => x.code === code);
+                  return `<button type="button" class="chip ${selClient?.code === code ? 'active' : ''}" data-code="${esc(code)}" onclick="openClient360(this.dataset.code)">${esc(code)}${rc ? ` · ${esc(String(rc.name || '').slice(0, 18))}` : ''}</button>`;
+                })
+                .join('')}</div></div>`
+            : ''
+        }
+      </div>`;
+
+    if (!selClient) {
+      return `${selectorHtml}<div class="empty-box">Busca o selecciona un cliente arriba para consultar en un solo lugar su avance de <b>Ventas</b>, saldo de <b>Cobranza</b>, guías de <b>Envíos</b> y <b>Tareas pendientes</b>.</div>`;
+    }
+
+    const code = selClient.code;
+    const todayIso = todayISO();
+
+    // 1. VENTAS
+    const salesRows = sMap.get(code) || [];
+    const venAgg = {
+      oRef: 0, oMan: 0, oDes: 0, oLub: 0, oTot: 0,
+      rRef: 0, rMan: 0, rDes: 0, rLub: 0, rTot: 0,
+      pIng: 0, pPrep: 0, pNoPag: 0,
+    };
+    for (const s of salesRows) {
+      venAgg.oRef += Number(s.oRef || 0);
+      venAgg.oMan += Number(s.oMan || 0);
+      venAgg.oDes += Number(s.oDes || 0);
+      venAgg.oLub += Number(s.oLub || 0);
+      venAgg.oTot += Number(s.oTot || 0);
+      venAgg.rRef += Number(s.rRef || 0);
+      venAgg.rMan += Number(s.rMan || 0);
+      venAgg.rDes += Number(s.rDes || 0);
+      venAgg.rLub += Number(s.rLub || 0);
+      venAgg.rTot += Number(s.rTot || 0);
+      venAgg.pIng += Number(s.pIng || 0);
+      venAgg.pPrep += Number(s.pPrep || 0);
+      venAgg.pNoPag += Number(s.pNoPag || 0);
+    }
+    const hasSales = salesRows.length > 0;
+    const facturado = hasSales ? venAgg.rTot : Number(selClient.monthlyAvg || 0);
+    const objetivo = venAgg.oTot;
+    const venPct = pctInt(facturado, objetivo);
+    const venFalta = Math.max(0, objetivo - facturado);
+    const venFaltaPct = objetivo > 0 ? Math.max(0, 100 - venPct) : 0;
+    const venCol = venPct >= 80 ? 'var(--green)' : venPct >= 40 ? 'var(--cyan)' : 'var(--amber)';
+    const partPct = pctInt(facturado, totalPort);
+
+    // 2. COBRANZA + MAIL LOG
+    const cobDocs = (State.receivables || [])
+      .filter((d: any) => normalizeClientCode(d.clientCode) === code)
+      .sort((a: any, b: any) => String(a.docDate || '').localeCompare(String(b.docDate || '')) || String(a.docNumber || '').localeCompare(String(b.docNumber || '')));
+    const cobTotal = cobDocs.reduce((s: number, d: any) => s + Number(d.amount || 0), 0);
+    const cobMdvorCount = cobDocs.filter((d: any) => /^MDVOR/i.test(String(d.reference || ''))).length;
+
+    const cliMailLogs = (State.mailLog || [])
+      .filter((e: any) => normalizeClientCode(e.clientCode) === code)
+      .sort((a: any, b: any) => String(b.sentAt || '').localeCompare(String(a.sentAt || '')));
+    let mailPendingFin = 0;
+    let mailOverdueFin = 0;
+    for (const e of cliMailLogs) {
+      if (!e.finConfirmed) {
+        mailPendingFin++;
+        const sla = getMailLogFinanceSla(e);
+        if (sla.isOverdue) mailOverdueFin++;
+      }
+    }
+
+    // 3. ENVÍOS
+    const envDocs = (State.shipments || [])
+      .filter((s: any) => normalizeClientCode(s.clientCode) === code)
+      .sort((a: any, b: any) => String(b.shipDate || '').localeCompare(String(a.shipDate || '')) || String(b.guide || '').localeCompare(String(a.guide || '')));
+    const envEnRuta = envDocs.filter((s: any) => !/ENTREGAD/i.test(String(s.status || ''))).length;
+    const envEntregados = envDocs.length - envEnRuta;
+
+    // 4. TAREAS PENDIENTES
+    const cliTasks = (State.asesorTasks || [])
+      .filter((t: AsesorTask) => !t.deleted && t.linkType === 'CLIENTE' && normalizeClientCode(t.clientCode) === code && t.status !== 'COMPLETADA' && t.status !== 'CANCELADA')
+      .sort((a: AsesorTask, b: AsesorTask) => String(a.dueDate || '9999-12-31').localeCompare(String(b.dueDate || '9999-12-31')));
+    const cliTasksOverdue = cliTasks.filter((t: AsesorTask) => t.dueDate && t.dueDate < todayIso).length;
+
+    // 5. PAYLOAD COMPARTIR 360° (WhatsApp, PDF, Imagen HD, Excel 5 hojas)
+    const repDate = State.meta.venReportDate || formatDMY(todayIso);
+    const shareText360 = [
+      `*EXPEDIENTE 360° CLIENTE · Refacciones MD*`,
+      `Fecha: ${repDate}`,
+      `Cliente: *${code} - ${selClient.name}*`,
+      `Tipo: ${selClient.clientType || '—'} · ${selClient.state || '—'}${selClient.municipality && selClient.municipality !== 'SIN MUNICIPIO' ? ` (${selClient.municipality})` : ''}`,
+      ``,
+      `💰 *VENTAS*`,
+      `• Facturado: *${money(facturado)}* / Obj: ${money(objetivo)} (*${venPct}%*)`,
+      `• Falta: ${money(venFalta)} (${venFaltaPct}%) · Participación cartera: ${partPct}%`,
+      ...(hasSales
+        ? [
+            `• Refacciones: ${money(venAgg.rRef)} / ${money(venAgg.oRef)} (${pctInt(venAgg.rRef, venAgg.oRef)}%)`,
+            `• Mantenimiento: ${money(venAgg.rMan)} / ${money(venAgg.oMan)} (${pctInt(venAgg.rMan, venAgg.oMan)}%)`,
+            `• Desgaste: ${money(venAgg.rDes)} / ${money(venAgg.oDes)} (${pctInt(venAgg.rDes, venAgg.oDes)}%)`,
+            `• Lubricante: ${money(venAgg.rLub)} / ${money(venAgg.oLub)} (${pctInt(venAgg.rLub, venAgg.oLub)}%)`,
+          ]
+        : []),
+      ``,
+      `🧾 *COBRANZA*`,
+      `• Saldo pendiente: *${money(cobTotal)}* (${cobDocs.length} doc${cobDocs.length === 1 ? '' : 's'})`,
+      ...(cobDocs.slice(0, 8).map((d: any) => `  - ${d.docNumber} (${d.serie}) · ${formatDMY(d.docDate)} · ${money(d.amount)}${d.reference ? ` · ${d.reference}` : ''}`)),
+      ...(cobDocs.length > 8 ? [`  ... y ${cobDocs.length - 8} documento(s) más`] : []),
+      ...(mailPendingFin ? [`• Comprobantes en espera Finanzas: ${mailPendingFin}`] : []),
+      ``,
+      `🚚 *ENVÍOS*`,
+      `• Guías registradas: ${envDocs.length} (${envEnRuta} en ruta · ${envEntregados} entregadas)`,
+      ...(envDocs.slice(0, 5).map((s: any) => `  - ${s.carrier}: ${s.guide} · ${formatDMY(s.shipDate)} · ${s.status || '—'}`)),
+      ...(cliTasks.length
+        ? [
+            ``,
+            `📋 *TAREAS PENDIENTES (${cliTasks.length})*`,
+            ...cliTasks.slice(0, 5).map((t: AsesorTask) => `  - [${t.dueDate || 'Sin fecha'}] ${t.title}`),
+          ]
+        : []),
+    ].join('\n');
+
+    (window as any)._cli360Share = shareText360;
+    (window as any)._cli360ShareDoc = {
+      title: 'Expediente Vista 360° de Cliente',
+      subtitle: `${code} · ${selClient.name}`,
+      badge: `${venPct}% AVANCE`,
+      reportDate: repDate,
+      filenameBase: buildDocFilename('C360', code, repDate),
+      text: shareText360,
+      meta: [
+        {label: 'Tipo / Ubicación', value: `${selClient.clientType || '—'} · ${selClient.state || '—'}`},
+        {label: 'Sucursales / Participación', value: `${Number(selClient.branchCount) || salesRows.length || 1} suc. · ${partPct}% cartera`},
+      ],
+      kpis: [
+        {label: 'Facturado / Obj.', value: `${money(facturado)} (${venPct}%)`, tone: 'green'},
+        {label: 'Saldo Cobranza', value: `${money(cobTotal)} (${cobDocs.length})`, tone: cobTotal > 0 ? 'amber' : 'primary'},
+        {label: 'Envíos / Tareas', value: `${envEnRuta} ruta · ${cliTasks.length} tar.`, tone: 'cyan'},
+      ],
+      columns: [
+        {header: 'Área', align: 'left', widthWeight: 16},
+        {header: 'Concepto / Folio', align: 'left', widthWeight: 38},
+        {header: 'Fecha / Estatus', align: 'left', widthWeight: 26},
+        {header: 'Importe / Dato', align: 'right', widthWeight: 20},
+      ],
+      rows: [
+        ['Ventas', 'Facturado vs Objetivo', `${venPct}% avance`, `${money(facturado)} / ${money(objetivo)}`],
+        ['Ventas', 'Falta para Objetivo', `${venFaltaPct}% restante`, money(venFalta)],
+        ...cobDocs.slice(0, 12).map((d: any) => ['Cobranza', `${d.docNumber} (${d.serie})${d.reference ? ` · ${d.reference}` : ''}`, formatDMY(d.docDate), money(d.amount)]),
+        ...envDocs.slice(0, 8).map((s: any) => ['Envíos', `${s.carrier} · ${s.guide}`, `${formatDMY(s.shipDate)} · ${s.status || ''}`, `${s.boxes || '—'} caja(s)`]),
+        ...cliTasks.slice(0, 6).map((t: AsesorTask) => ['Tareas', t.title, t.dueDate || 'Sin fecha', t.priority]),
+      ],
+      totalRow: {label: `Saldo Cobranza (${cobDocs.length} docs)`, value: money(cobTotal)},
+      excelSheets: [
+        {
+          name: 'Resumen_360',
+          rows: [
+            ['Expediente Vista 360° · Refacciones MD', `${code} - ${selClient.name}`, `Corte: ${repDate}`],
+            [],
+            ['Indicador', 'Valor', 'Detalle'],
+            ['Tipo de Cliente', selClient.clientType || '', `${selClient.state || ''} ${selClient.municipality || ''}`.trim()],
+            ['Facturado', facturado, `Objetivo: ${objetivo} (${venPct}%)`],
+            ['Falta para Objetivo', venFalta, `${venFaltaPct}%`],
+            ['Participación Cartera', `${partPct}%`, `${Number(selClient.branchCount) || salesRows.length || 1} sucursal(es)`],
+            ['Saldo Por Cobrar', cobTotal, `${cobDocs.length} documento(s)`],
+            ['Pagos Pendientes Finanzas', mailPendingFin, `${mailOverdueFin} con SLA vencido`],
+            ['Envíos Registrados', envDocs.length, `${envEnRuta} en ruta / ${envEntregados} entregados`],
+            ['Tareas Pendientes', cliTasks.length, `${cliTasksOverdue} vencida(s)`],
+          ],
+        },
+        {
+          name: 'Ventas',
+          rows: [
+            ['Sucursal', 'Obj Ref', 'Real Ref', 'Obj Mant', 'Real Mant', 'Obj Desg', 'Real Desg', 'Obj Lub', 'Real Lub', 'Obj Total', 'Real Total', 'Avance %', 'Ped Ing', 'Ped Prep', 'No Pag'],
+            ...salesRows.map((b: any) => [
+              b.branch || 'GENERAL',
+              b.oRef || 0, b.rRef || 0,
+              b.oMan || 0, b.rMan || 0,
+              b.oDes || 0, b.rDes || 0,
+              b.oLub || 0, b.rLub || 0,
+              b.oTot || 0, b.rTot || 0,
+              `${pctInt(b.rTot || 0, b.oTot || 0)}%`,
+              b.pIng || 0, b.pPrep || 0, b.pNoPag || 0,
+            ]),
+          ],
+        },
+        {
+          name: 'Cobranza',
+          rows: [
+            ['Folio', 'Serie', 'Fecha', 'Vencimiento', 'Referencia', 'Clase', 'Importe'],
+            ...cobDocs.map((d: any) => [d.docNumber, d.serie, d.docDate, d.dueDate || '', d.reference || '', d.docClass || '', Number(d.amount || 0)]),
+          ],
+        },
+        {
+          name: 'Envios',
+          rows: [
+            ['Fecha', 'Paquetería', 'Guía', 'Rastreo', 'Cajas', 'Estatus', 'Referencia', 'Destinatario'],
+            ...envDocs.map((s: any) => [s.shipDate, s.carrier, s.guide, s.tracking || '', s.boxes || '', s.status || '', s.reference || '', s.recipient || '']),
+          ],
+        },
+        {
+          name: 'Tareas',
+          rows: [
+            ['Fecha Límite', 'Categoría', 'Prioridad', 'Estatus', 'Título', 'Notas'],
+            ...cliTasks.map((t: AsesorTask) => [t.dueDate || '', t.category, t.priority, t.status, t.title, t.notes || '']),
+          ],
+        },
+      ],
+    } satisfies ShareDocPayload;
+
+    // 6. BLOQUES MODULARES
+    const sec = State.cli360Section || 'ALL';
+    const showAll = sec === 'ALL';
+
+    const ventasBlockHtml = `
+      <div class="card" style="border-left-color:var(--green)">
+        <div class="sec-head" style="margin-bottom:6px">
+          <div>
+            <h3 class="sec-title">💰 Ventas · Avance Diario</h3>
+            <div style="font-size:11.5px;color:var(--muted)">${State.meta.venReportDate ? `Corte: ${esc(State.meta.venReportDate)}` : hasSales ? `${salesRows.length} sucursal(es)` : 'Promedio base (sin corte cargado)'}</div>
+          </div>
+          <button type="button" class="btn btn-sec btn-xs" data-code="${esc(code)}" onclick="openClientInVentas(this.dataset.code)">Ir a Ventas →</button>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+          <div style="font-size:13px"><b>${money(facturado)}</b> <span style="color:var(--muted)">/ Obj. ${money(objetivo)}</span></div>
+          <div class="head-font" style="font-weight:800;font-size:20px;color:${venPct >= 80 ? 'var(--green-text)' : 'var(--primary)'}">${venPct}%</div>
+        </div>
+        <div class="progress-track" style="height:8px;margin-bottom:6px"><div class="progress-fill" style="width:${Math.min(100, venPct)}%;background:${venCol}"></div></div>
+        <div style="font-size:11.5px;font-weight:700;color:${venFalta > 0 ? 'var(--red-text)' : 'var(--green-text)'};margin-bottom:8px">
+          ${venFalta > 0 ? `Falta para objetivo: ${money(venFalta)} (${venFaltaPct}%)` : `Objetivo cumplido${objetivo > 0 && facturado > objetivo ? ` (+${money(facturado - objetivo)})` : ''}`}
+        </div>
+        ${hasSales ? renderCategoryGridHtml(venAgg) : `<div class="task-empty">No hay registros de este cliente en el corte de Avance Diario actual.</div>`}
+        ${
+          hasSales && (venAgg.pIng > 0 || venAgg.pPrep > 0 || venAgg.pNoPag > 0)
+            ? `<div class="asesor-metrics-row" style="margin-top:4px;margin-bottom:6px">
+                <span class="asesor-metric-pill">Ingresados: ${money(venAgg.pIng)}</span>
+                <span class="asesor-metric-pill ok">Preparados: ${money(venAgg.pPrep)}</span>
+                ${venAgg.pNoPag > 0 ? `<span class="asesor-metric-pill warn">No pagados: ${money(venAgg.pNoPag)}</span>` : ''}
+              </div>`
+            : ''
+        }
+        ${
+          salesRows.length > 1
+            ? `<button type="button" class="btn btn-sec btn-xs" style="width:100%;margin-top:4px" onclick="State.cli360VenExpand=!State.cli360VenExpand;renderTabContent()">${State.cli360VenExpand ? '▾ Ocultar' : '▸ Ver'} desglose por sucursal (${salesRows.length})</button>
+               ${
+                 State.cli360VenExpand
+                   ? `<div class="ven-branch-section">${salesRows
+                       .map((b: any) => {
+                         const bp = pctInt(b.rTot, b.oTot);
+                         return `<div class="subcard" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                           <div style="min-width:0"><div style="font-weight:800;font-size:12.5px">${esc(b.branch)}</div><div style="font-size:11.5px;color:var(--muted)">${money(b.rTot)} / ${money(b.oTot)}</div></div>
+                           <span class="badge ${bp >= 80 ? 'b-ok' : bp >= 40 ? 'b-info' : 'b-warn'}">${bp}%</span>
+                         </div>`;
+                       })
+                       .join('')}</div>`
+                   : ''
+               }`
+            : ''
+        }
+      </div>`;
+
+    const cobCap = State.cli360ShowAllCob ? cobDocs.length : 10;
+    const cobBlockHtml = `
+      <div class="card purple">
+        <div class="sec-head" style="margin-bottom:6px">
+          <div>
+            <h3 class="sec-title">🧾 Cobranza y Comprobantes</h3>
+            <div style="font-size:11.5px;color:var(--muted)">${cobDocs.length} pendiente(s) · Total: <b style="color:var(--primary)">${money(cobTotal)}</b>${cobMdvorCount ? ` · ${cobMdvorCount} MDVOR` : ''}</div>
+          </div>
+          <button type="button" class="btn btn-sec btn-xs" data-code="${esc(code)}" onclick="openClientInCobranza(this.dataset.code)">Ir a Cobranza →</button>
+        </div>
+        ${
+          cobDocs.length
+            ? `<div class="cli360-list">${cobDocs
+                .slice(0, cobCap)
+                .map(
+                  (d: any) => `<div class="cli360-item">
+                    <div style="min-width:0;flex:1">
+                      <div><b class="mono">${esc(d.docNumber)}</b> <span style="font-size:11px;color:var(--muted)">(${esc(d.serie)})</span> · <span style="font-size:11.5px;color:var(--muted)">${formatDMY(d.docDate)}</span></div>
+                      ${d.reference ? `<div class="mono" style="font-size:11px;color:${/^MDVOR/i.test(d.reference) ? 'var(--mdvor);font-weight:800' : 'var(--muted)'}">${esc(d.reference)}</div>` : ''}
+                      ${extraBadgeHtml(d.extraCols)}
+                    </div>
+                    <b class="num" style="white-space:nowrap;font-size:13px">${money(d.amount)}</b>
+                  </div>`,
+                )
+                .join('')}</div>
+               ${
+                 cobDocs.length > 10
+                   ? `<button type="button" class="btn btn-sec btn-xs" style="width:100%;margin-top:6px" onclick="State.cli360ShowAllCob=!State.cli360ShowAllCob;renderTabContent()">${State.cli360ShowAllCob ? 'Mostrar menos' : `Ver todos los documentos (${cobDocs.length})`}</button>`
+                   : ''
+               }`
+            : `<div class="task-empty">Sin documentos pendientes por cobrar para este cliente.</div>`
+        }
+        ${
+          cliMailLogs.length
+            ? `<div class="divider"></div>
+               <div style="font-size:11px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.35px;margin-bottom:6px">Últimos comprobantes enviados (${cliMailLogs.length})</div>
+               <div class="cli360-list">${cliMailLogs
+                 .slice(0, 4)
+                 .map((e: any) => {
+                   const sla = getMailLogFinanceSla(e);
+                   const pill = e.finConfirmed
+                     ? `<span class="badge b-ok">✓ Finanzas</span>`
+                     : `<span class="badge ${sla.isOverdue ? 'b-err' : 'b-warn'}">${sla.isOverdue ? '⚠️' : '⏳'} ${Math.round(sla.hours)}h</span>`;
+                   return `<div class="cli360-item">
+                     <div style="min-width:0;flex:1">
+                       <div style="font-size:12px;font-weight:700">${esc(e.docSummary || e.docNumbers || 'Comprobante')}</div>
+                       <div style="font-size:11px;color:var(--muted)">${esc(formatDMY(String(e.sentAt || '').slice(0, 10)))} · ${esc(e.payMethod || 'Pago')}</div>
+                     </div>
+                     <div style="text-align:right;flex-shrink:0"><div class="num" style="font-weight:800;font-size:12px">${money(e.totalAmount || 0)}</div>${pill}</div>
+                   </div>`;
+                 })
+                 .join('')}</div>`
+            : ''
+        }
+      </div>`;
+
+    const envCap = State.cli360ShowAllEnv ? envDocs.length : 8;
+    const envBlockHtml = `
+      <div class="card cyan">
+        <div class="sec-head" style="margin-bottom:6px">
+          <div>
+            <h3 class="sec-title">🚚 Envíos y Guías</h3>
+            <div style="font-size:11.5px;color:var(--muted)">${envDocs.length} guía(s) · <b>${envEnRuta}</b> en ruta · ${envEntregados} entregada(s)</div>
+          </div>
+          <button type="button" class="btn btn-sec btn-xs" data-code="${esc(code)}" onclick="openClientInEnvios(this.dataset.code)">Ir a Envíos →</button>
+        </div>
+        ${
+          envDocs.length
+            ? `<div class="cli360-list">${envDocs
+                .slice(0, envCap)
+                .map((s: any) => {
+                  const isDeliv = /ENTREGAD/i.test(String(s.status || ''));
+                  return `<div class="cli360-item">
+                    <div style="min-width:0;flex:1">
+                      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                        <span class="badge b-info">${esc(s.carrier || 'Paquetería')}</span>
+                        <b class="mono" style="font-size:12.5px;color:var(--primary)">${esc(s.guide)}</b>
+                      </div>
+                      <div style="font-size:11.5px;color:var(--muted);margin-top:2px">${formatDMY(s.shipDate)}${s.boxes ? ` · ${esc(s.boxes)} caja(s)` : ''}${s.reference ? ` · ${esc(s.reference)}` : ''}</div>
+                    </div>
+                    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0">
+                      <span class="badge ${isDeliv ? 'b-ok' : 'b-warn'}">${esc(s.status || 'EN RUTA')}</span>
+                      <button type="button" class="btn btn-sec btn-xs" data-guide="${esc(s.guide)}" onclick="copyText(this.dataset.guide,'Guía copiada')">📋 Guía</button>
+                    </div>
+                  </div>`;
+                })
+                .join('')}</div>
+               ${
+                 envDocs.length > 8
+                   ? `<button type="button" class="btn btn-sec btn-xs" style="width:100%;margin-top:6px" onclick="State.cli360ShowAllEnv=!State.cli360ShowAllEnv;renderTabContent()">${State.cli360ShowAllEnv ? 'Mostrar menos' : `Ver todas las guías (${envDocs.length})`}</button>`
+                   : ''
+               }`
+            : `<div class="task-empty">No hay guías registradas para este cliente en el reporte de Envíos.</div>`
+        }
+      </div>`;
+
+    const tareasBlockHtml = `
+      <div class="card" style="border-left-color:#0F766E">
+        <div class="sec-head" style="margin-bottom:6px">
+          <div>
+            <h3 class="sec-title">📋 Tareas Pendientes del Asesor</h3>
+            <div style="font-size:11.5px;color:var(--muted)">${cliTasks.length} pendiente(s)${cliTasksOverdue ? ` · <span style="color:var(--red-text);font-weight:700">${cliTasksOverdue} vencida(s)</span>` : ''}</div>
+          </div>
+          <button type="button" class="btn btn-pri btn-xs" data-code="${esc(code)}" onclick="openAsesorTaskModal('','TAREAS',this.dataset.code)">+ Tarea</button>
+        </div>
+        ${
+          cliTasks.length
+            ? `<div>${cliTasks.map((t: AsesorTask) => renderTaskCardHtml(t, todayIso, 'TAREAS')).join('')}</div>`
+            : `<div class="task-empty">Sin tareas pendientes para este cliente. Pulsa <b>+ Tarea</b> para agendar una llamada, cotización o seguimiento.</div>`
+        }
+      </div>`;
+
+    return `
+      ${selectorHtml}
+      <div class="asesor-hero cli360-hero">
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px">
+            <span class="mono" style="font-size:12px;font-weight:800;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.16)">${esc(code)}</span>
+            <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,.22);color:#BAE6FD">${partPct}% cartera</span>
+            <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.12)">${Number(selClient.branchCount) || salesRows.length || 1} suc.</span>
+          </div>
+          <div class="asesor-hero-title">${esc(selClient.name)}</div>
+          <div class="asesor-hero-sub">${esc(selClient.clientType || 'Sin tipo')} · ${esc(selClient.state || 'Sin estado')}${selClient.municipality && selClient.municipality !== 'SIN MUNICIPIO' ? ` (${esc(selClient.municipality)})` : ''}</div>
+        </div>
+        <div class="asesor-actions-bar">
+          <button type="button" class="btn btn-green btn-sm" onclick="shareViaSystemMenu(window._cli360Share,'Vista 360° · ${esc(code)}',window._cli360ShareDoc)">📤 Compartir 360°</button>
+          <button type="button" class="btn btn-sec btn-sm" style="background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.28)" data-code="${esc(code)}" onclick="openAsesorTaskModal('','TAREAS',this.dataset.code)">+ Tarea</button>
+        </div>
+      </div>
+
+      <div class="asesor-kpi-grid jornada-kpi-grid">
+        <div class="asesor-kpi" style="border-top-color:var(--green)" onclick="setCli360Section('VENTAS')">
+          <div class="asesor-kpi-lbl">Ventas (${venPct}%)</div>
+          <div class="asesor-kpi-val" style="color:var(--green-text)">${money(facturado)}</div>
+          <div class="asesor-kpi-amt">Obj: ${money(objetivo)}</div>
+        </div>
+        <div class="asesor-kpi" style="border-top-color:var(--purple)" onclick="setCli360Section('COBRANZA')">
+          <div class="asesor-kpi-lbl">Por Cobrar</div>
+          <div class="asesor-kpi-val" style="color:${cobTotal > 0 ? 'var(--purple-text)' : 'var(--text)'}">${money(cobTotal)}</div>
+          <div class="asesor-kpi-amt">${cobDocs.length} doc(s)${mailPendingFin ? ` · ${mailPendingFin} Fin.` : ''}</div>
+        </div>
+        <div class="asesor-kpi" style="border-top-color:var(--cyan)" onclick="setCli360Section('ENVIOS')">
+          <div class="asesor-kpi-lbl">Envíos</div>
+          <div class="asesor-kpi-val" style="color:var(--primary)">${envDocs.length}</div>
+          <div class="asesor-kpi-amt">${envEnRuta} en ruta · ${envEntregados} ok</div>
+        </div>
+        <div class="asesor-kpi" style="border-top-color:${cliTasksOverdue ? 'var(--red)' : '#0F766E'}" onclick="setCli360Section('TAREAS')">
+          <div class="asesor-kpi-lbl">Tareas</div>
+          <div class="asesor-kpi-val" style="color:${cliTasksOverdue ? 'var(--red-text)' : 'var(--text)'}">${cliTasks.length}</div>
+          <div class="asesor-kpi-amt">${cliTasksOverdue ? `${cliTasksOverdue} vencida(s)` : 'Al corriente'}</div>
+        </div>
+      </div>
+
+      <div class="chip-scroll" style="margin-bottom:10px">
+        ${[
+          ['ALL', '✨ Todo'],
+          ['VENTAS', `💰 Ventas (${venPct}%)`],
+          ['COBRANZA', `🧾 Cobranza (${cobDocs.length})`],
+          ['ENVIOS', `🚚 Envíos (${envDocs.length})`],
+          ['TAREAS', `📋 Tareas (${cliTasks.length})`],
+        ]
+          .map(([k, l]) => `<button type="button" class="chip ${sec === k ? 'active' : ''}" onclick="setCli360Section('${k}')">${l}</button>`)
+          .join('')}
+      </div>
+
+      <div class="${showAll ? 'card-grid-2' : ''}">
+        ${showAll || sec === 'VENTAS' ? ventasBlockHtml : ''}
+        ${showAll || sec === 'COBRANZA' ? cobBlockHtml : ''}
+        ${showAll || sec === 'ENVIOS' ? envBlockHtml : ''}
+        ${showAll || sec === 'TAREAS' ? tareasBlockHtml : ''}
+      </div>
+    `;
   }
 
   /* ============================================================================
@@ -10724,6 +11320,13 @@ async function copyTxt(){
     State,
     toggleThemeQuick,
     toggleNavRailCollapse,
+    setCliSubTab,
+    openClient360,
+    setCli360Section,
+    refreshCli360SearchOnly,
+    openClientInCobranza,
+    openClientInEnvios,
+    openClientInVentas,
     setThemeMode,
     toggleSoundQuick,
     toggleSoundPref,

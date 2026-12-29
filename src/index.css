@@ -874,6 +874,28 @@ body:has(.pwa-update-banner) .toast{
   .modal-card:has(.tbl-wrap){max-width:920px}
 }
 
+/* Vista 360° Cliente */
+.cli-card-link{cursor:pointer;transition:transform .12s,box-shadow .15s,border-color .15s}
+.cli-card-link:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(9,30,58,.09)}
+.cli-card-link:active{transform:scale(.99)}
+.cli360-hero{background:linear-gradient(135deg,#091E3A 0%,#103966 55%,#15803D 100%)}
+.cli360-match-list{
+  display:flex;flex-direction:column;gap:4px;max-height:210px;overflow-y:auto;
+  margin-top:6px;padding:6px;border-radius:12px;background:var(--surface-subtle);border:1px solid var(--border);
+}
+.cli360-match-item{
+  display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border-radius:9px;
+  border:1px solid transparent;background:var(--surface);color:var(--text);font-size:12.5px;
+  cursor:pointer;touch-action:manipulation;transition:background .12s,border-color .12s;
+}
+.cli360-match-item:hover,.cli360-match-item.active{background:var(--cyan-soft);border-color:var(--primary)}
+.cli360-list{display:flex;flex-direction:column;gap:6px}
+.cli360-item{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:8px;
+  padding:8px 10px;border-radius:10px;background:var(--surface-subtle);border:1px solid var(--border);
+  font-size:12.5px;
+}
+
 @media print{
   .no-print,.welcome-overlay{display:none !important}
   body{background:#fff}
