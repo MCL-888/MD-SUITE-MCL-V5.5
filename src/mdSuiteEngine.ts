@@ -1843,18 +1843,42 @@ export function initMdSuite() {
     if (cc) cc.textContent = String(State.clients.length);
     updateNotificationBellBadge();
   }
+  const NAV_COLLAPSE_LS_KEY = 'mdsuite_nav_collapsed_v1';
+  function applyNavRailCollapseState() {
+    try {
+      const collapsed = localStorage.getItem(NAV_COLLAPSE_LS_KEY) === '1';
+      document.documentElement.classList.toggle('nav-collapsed', collapsed);
+      return collapsed;
+    } catch {
+      return false;
+    }
+  }
+  function toggleNavRailCollapse() {
+    const next = !document.documentElement.classList.contains('nav-collapsed');
+    document.documentElement.classList.toggle('nav-collapsed', next);
+    try {
+      localStorage.setItem(NAV_COLLAPSE_LS_KEY, next ? '1' : '0');
+    } catch {}
+    renderNavigation();
+  }
   function renderNavigation() {
+    const collapsed = applyNavRailCollapseState();
     const makeBtns = () =>
       NAV_TABS.map(
         (t) => `
-      <button class="nav-btn ${State.tab === t.id ? 'active' : ''}" data-tab="${t.id}" onclick="selectTab('${t.id}')">
+      <button class="nav-btn ${State.tab === t.id ? 'active' : ''}" data-tab="${t.id}" title="${t.label}" onclick="selectTab('${t.id}')">
         <span class="ico">${t.svg}</span><span>${t.label}</span>
       </button>`,
       ).join('');
     const nb = document.getElementById('navBar');
     if (nb) nb.innerHTML = makeBtns();
     const nr = document.getElementById('navRail');
-    if (nr) nr.innerHTML = makeBtns();
+    if (nr) {
+      nr.innerHTML =
+        makeBtns() +
+        `<button type="button" class="nav-rail-toggle" onclick="toggleNavRailCollapse()" title="${collapsed ? 'Expandir menú lateral' : 'Compactar menú lateral'}">` +
+        `<span>${collapsed ? '»' : '«'}</span><span class="nav-rail-toggle-lbl">Compactar</span></button>`;
+    }
   }
   function selectTab(id: string) {
     if (State.tab !== id) {
@@ -2903,7 +2927,7 @@ export function initMdSuite() {
             return `<button type="button" class="chip ${curFilter === k ? 'active' : ''}" onclick="setAsesorStatusFilter('${k}')">${esc(ASESOR_STATUS_META[k].shortLabel)} (${st.count})</button>`;
           }).join('')}
         </div>
-        <div id="asesorListWrap">${buildAsesorListHtml(monthRows)}</div>
+        <div id="asesorListWrap" class="card-grid-2">${buildAsesorListHtml(monthRows)}</div>
       </div>
     `;
   }
@@ -3145,7 +3169,7 @@ export function initMdSuite() {
           <div class="sec-head" style="margin-bottom:8px">
             <h3 class="sec-title" style="color:var(--red-text)">⚠️ Vencidas de días anteriores (${overdue.length})</h3>
           </div>
-          ${overdue.map((t) => renderTaskCardHtml(t, todayIso, 'JORNADA')).join('')}
+          <div class="card-grid-3">${overdue.map((t) => renderTaskCardHtml(t, todayIso, 'JORNADA')).join('')}</div>
         </div>` : ''}
 
       <div class="card" style="border-left-color:#0B5ED7">
@@ -3155,7 +3179,7 @@ export function initMdSuite() {
         </div>
         ${
           todayList.length
-            ? todayList.map((t) => renderTaskCardHtml(t, todayIso, 'JORNADA')).join('')
+            ? `<div class="card-grid-3">${todayList.map((t) => renderTaskCardHtml(t, todayIso, 'JORNADA')).join('')}</div>`
             : `<div class="task-empty">No tienes actividades pendientes para hoy${catFilter !== 'ALL' ? ' en esta categoría' : ''}. Toca <b>+ Nueva actividad hoy</b> para registrar una llamada, pedido, cotización o seguimiento.</div>`
         }
       </div>
@@ -3166,7 +3190,7 @@ export function initMdSuite() {
             <span>✅ Completadas hoy (${doneToday.length})</span>
             <span>${State.jornadaShowDone ? '▾ Ocultar' : '▸ Mostrar'}</span>
           </button>
-          ${State.jornadaShowDone ? `<div style="margin-top:8px">${doneToday.map((t) => renderTaskCardHtml(t, todayIso, 'JORNADA')).join('')}</div>` : ''}
+          ${State.jornadaShowDone ? `<div class="card-grid-3" style="margin-top:8px">${doneToday.map((t) => renderTaskCardHtml(t, todayIso, 'JORNADA')).join('')}</div>` : ''}
         </div>` : ''}
     `;
   }
@@ -3332,7 +3356,7 @@ export function initMdSuite() {
         <div class="row-gap" style="margin-bottom:10px">
           <input class="inp" type="search" placeholder="Buscar por título, cliente, categoría o nota..." value="${esc(State.asesorTaskSearch || '')}" oninput="State.asesorTaskSearch=this.value;renderAsesorTasksListOnly()" />
         </div>
-        <div id="asesorTasksListWrap">${buildAsesorTasksListHtml()}</div>
+        <div id="asesorTasksListWrap" class="card-grid-3">${buildAsesorTasksListHtml()}</div>
       </div>
     `;
   }
@@ -5143,6 +5167,7 @@ async function copyTxt(){
           </div>
           ${selBarHtml}
           ${selExportCardHtml}
+          <div class="card-grid-2" style="margin-bottom:10px">
           ${res.grouped
             .map((g: any, gi: number) => {
               const clientSelCount = g.docs.filter((d: any) => State.cobSelectedKeys.has(cobDocKey(d))).length;
@@ -5189,6 +5214,7 @@ async function copyTxt(){
           </div>`;
             })
             .join('')}
+          </div>
           <div class="card">
             <div class="sec-head" style="margin-bottom:6px">
               <div>
@@ -8438,6 +8464,7 @@ async function copyTxt(){
           <div class="progress-track" style="height:5px;margin-top:5px;border-color:#BBF7D0"><div class="progress-fill" style="width:${Math.min(100, pct)}%;background:#16A34A"></div></div>
         </div>
       </div>
+      <div class="card-grid-2">
       ${
         groups
           .map((g, gi) => {
@@ -8616,7 +8643,8 @@ async function copyTxt(){
         </div>`;
           })
           .join('') || `<div class="empty-box">Sin clientes que coincidan con este filtro.</div>`
-      }`;
+      }
+      </div>`;
   }
   function updateVentasResultsOnly() {
     const el = document.getElementById('venResultsArea');
@@ -9344,16 +9372,18 @@ async function copyTxt(){
           <div class="kpi-box" style="border-top-color:var(--cyan)"><div class="kpi-val" style="color:var(--primary)">${pctInt(fFact, totalPort)}%</div><div class="kpi-lbl">Participación</div></div>
         </div>
         <button class="btn btn-green btn-sm" style="width:100%;margin-bottom:10px" onclick="shareViaSystemMenu(window._cliShare,'Análisis de Cartera',window._cliShareDoc)">📤 Compartir Análisis</button>
+        <div class="card-grid-3">
         ${disp
           .map(
             (m, i) => `<div class="card ${m.facturado > 50000 ? 'green' : m.facturado >= 5000 ? 'cyan' : 'amber'}">
           <div style="display:flex;justify-content:space-between;gap:8px">
-            <div><b class="mono" style="color:var(--primary)">#${i + 1} · ${esc(m.client.code)}</b> <span class="badge b-info">${pctInt(m.facturado, totalPort)}% cartera</span> <span class="badge b-neutral">${m.branches} ${m.branches === 1 ? 'suc.' : 'suc.'}</span><div style="font-weight:700;margin-top:3px">${esc(m.client.name)}</div><div style="font-size:12px;color:var(--muted)">${esc(m.client.clientType)} · ${esc(m.client.state)}${m.client.municipality && m.client.municipality !== 'SIN MUNICIPIO' ? ` (${esc(m.client.municipality)})` : ''}</div></div>
-            <div style="text-align:right"><div style="font-size:10px;font-weight:700;color:var(--muted)">${m.hasSales ? 'FACTURADO' : 'PROM. BASE'}</div><div class="head-font" style="font-weight:800;font-size:18px;color:var(--primary)">${money(m.facturado)}</div></div>
+            <div style="min-width:0"><b class="mono" style="color:var(--primary)">#${i + 1} · ${esc(m.client.code)}</b> <span class="badge b-info">${pctInt(m.facturado, totalPort)}% cartera</span> <span class="badge b-neutral">${m.branches} ${m.branches === 1 ? 'suc.' : 'suc.'}</span><div style="font-weight:700;margin-top:3px">${esc(m.client.name)}</div><div style="font-size:12px;color:var(--muted)">${esc(m.client.clientType)} · ${esc(m.client.state)}${m.client.municipality && m.client.municipality !== 'SIN MUNICIPIO' ? ` (${esc(m.client.municipality)})` : ''}</div></div>
+            <div style="text-align:right;flex-shrink:0"><div style="font-size:10px;font-weight:700;color:var(--muted)">${m.hasSales ? 'FACTURADO' : 'PROM. BASE'}</div><div class="head-font" style="font-weight:800;font-size:18px;color:var(--primary)">${money(m.facturado)}</div></div>
           </div>
         </div>`,
           )
-          .join('')}`
+          .join('')}
+        </div>`
       }`;
   }
 
@@ -10693,6 +10723,7 @@ async function copyTxt(){
   Object.assign(window, {
     State,
     toggleThemeQuick,
+    toggleNavRailCollapse,
     setThemeMode,
     toggleSoundQuick,
     toggleSoundPref,
