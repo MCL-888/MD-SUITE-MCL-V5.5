@@ -2072,21 +2072,29 @@ export function initMdSuite() {
   }
   function renderNavigation() {
     const collapsed = applyNavRailCollapseState();
-    const makeBtns = () =>
-      NAV_TABS.map(
-        (t) => `
+    const makeBtns = (tabs: typeof NAV_TABS) =>
+      tabs
+        .map(
+          (t) => `
       <button class="nav-btn ${State.tab === t.id ? 'active' : ''}" data-tab="${t.id}" title="${t.label}" onclick="selectTab('${t.id}')">
         <span class="ico">${t.svg}</span><span>${t.label}</span>
       </button>`,
-      ).join('');
+        )
+        .join('');
+    const mobileTabs = NAV_TABS.filter((t) => t.id !== 'cargas');
     const nb = document.getElementById('navBar');
-    if (nb) nb.innerHTML = makeBtns();
+    if (nb) nb.innerHTML = makeBtns(mobileTabs);
     const nr = document.getElementById('navRail');
     if (nr) {
       nr.innerHTML =
-        makeBtns() +
+        makeBtns(NAV_TABS) +
         `<button type="button" class="nav-rail-toggle" onclick="toggleNavRailCollapse()" title="${collapsed ? 'Expandir menú lateral' : 'Compactar menú lateral'}">` +
         `<span>${collapsed ? '»' : '«'}</span><span class="nav-rail-toggle-lbl">Compactar</span></button>`;
+    }
+    const topCargasBtn = document.getElementById('topCargasBtn');
+    if (topCargasBtn) {
+      topCargasBtn.style.outline = State.tab === 'cargas' ? '2px solid #93C5FD' : '';
+      topCargasBtn.style.background = State.tab === 'cargas' ? 'rgba(255,255,255,.26)' : '';
     }
   }
   function selectTab(id: string) {
@@ -2961,6 +2969,11 @@ export function initMdSuite() {
         const docYm = String(r.docDate || '').slice(0, 7);
         const effYm = getAsesorEffectiveMonth(r);
         const isCrossMonthPaid = !!(r.paySentAt && effYm && docYm && effYm !== docYm);
+        const metaParts = [
+          isCrossMonthPaid ? `Pago: ${formatDMY(String(r.paySentAt).slice(0, 10))} · Gen: ${formatDMY(r.docDate)}` : formatDMY(r.docDate),
+          r.reference ? `Ref: ${r.reference}` : '',
+          r.statusOrigin === 'MANUAL' ? 'Manual' : '',
+        ].filter(Boolean);
         return `<div class="asesor-row-card ${pm.overdue ? 'overdue' : ''}" data-key="${esc(r.docKey)}" onclick="openAsesorEditModal(this.dataset.key)">
           <div class="asesor-row-top">
             <div style="min-width:0;flex:1">
@@ -2968,12 +2981,10 @@ export function initMdSuite() {
                 <span class="asesor-seq-pill">#${r.seq}</span>
                 <b class="mono" style="font-size:13.5px">${esc(r.docNumber)}</b>
                 <span class="badge ${meta.badgeCls}">${esc(meta.shortLabel)}</span>
-                ${r.statusOrigin === 'MANUAL' ? '<span class="badge b-neutral" style="font-size:10px">Manual</span>' : ''}
-                ${isCrossMonthPaid ? `<span class="badge b-info" style="font-size:10px">📅 Gen: ${formatDMY(r.docDate)}</span>` : ''}
                 ${pm.overdue ? '<span class="badge b-err">⚠️ +48h</span>' : ''}
               </div>
               <div style="font-size:13px;font-weight:700;color:var(--text)">${esc(r.clientName)}${r.branch ? ` <span style="font-weight:500;color:var(--muted)">· ${esc(r.branch)}</span>` : ''}</div>
-              <div style="font-size:11.5px;color:var(--muted)">${isCrossMonthPaid ? `Pago: ${formatDMY(String(r.paySentAt).slice(0, 10))} · Gen: ${formatDMY(r.docDate)}` : formatDMY(r.docDate)}${r.reference ? ` · Ref: ${esc(r.reference)}` : ''}</div>
+              <div style="font-size:11.5px;color:var(--muted)">${esc(metaParts.join(' · '))}</div>
             </div>
             <div style="text-align:right;flex-shrink:0">
               <div class="head-font" style="font-size:17px;font-weight:800;color:var(--text)">${money(r.amount)}</div>
@@ -3058,6 +3069,7 @@ export function initMdSuite() {
     const pp = byStatus.get('PLAN_PISO') || {count: 0, amt: 0};
     const canc = byStatus.get('CANCELADO') || {count: 0, amt: 0};
     const curFilter = State.asesorFilterStatus || 'ALL';
+    const showCharts = typeof State.asesorShowCharts === 'boolean' ? State.asesorShowCharts : window.innerWidth >= 720;
 
     const monthlyTotals = ASESOR_MONTH_NAMES.map((mn, idx) => ({
       key: `${selYear}-${String(idx + 1).padStart(2, '0')}`,
@@ -3074,12 +3086,18 @@ export function initMdSuite() {
         ? `<span class="badge b-ok">☁️ ${esc(State.asesorMeta.lastCloudSyncAt)}</span>`
         : `<span class="badge b-neutral">Solo local</span>`;
     const safeSheetHref = safeHttpsUrl(State.asesorMeta.sheetUrl);
+    const activeFilterLabel =
+      curFilter === 'OVERDUE'
+        ? '⚠️ Vencidas >48h'
+        : curFilter !== 'ALL'
+          ? (ASESOR_STATUS_META[curFilter as AsesorStatus]?.shortLabel || curFilter)
+          : '';
 
     return `
       <div class="asesor-hero cob-control-hero">
         <div style="min-width:0">
           <div class="asesor-hero-title">Centro de Control · ${esc(getAsesorAdvisorName())}</div>
-          <div class="asesor-hero-sub">Base acumulativa sin borrado · ${State.asesorLedger.length} entregas históricas · Neto mes: ${money(netAmt)}</div>
+          <div class="asesor-hero-sub">${State.asesorLedger.length} históricas · Neto mes: ${money(netAmt)}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <div class="asesor-month-step">
@@ -3091,49 +3109,60 @@ export function initMdSuite() {
         </div>
       </div>
 
-      <div class="asesor-actions-bar" style="margin-bottom:12px">
+      <div class="asesor-actions-bar" style="margin-bottom:10px">
         <button type="button" class="btn btn-pri btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>
           ${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}
         </button>
-        <button type="button" class="btn btn-green btn-sm" onclick="exportAsesorExcelNow()">⬇️ Exportar Excel</button>
-        <button type="button" class="btn btn-sec btn-sm" onclick="openAsesorCloudScriptModal()">⚙️ Script Nube (9 p.m.)</button>
-        ${safeSheetHref ? `<a class="btn btn-sec btn-sm" href="${esc(safeSheetHref)}" target="_blank" rel="noopener noreferrer">📊 Google Sheet ↗</a>` : ''}
+        <details class="more-dd">
+          <summary>⋯ Más</summary>
+          <div class="more-dd-menu">
+            <button type="button" class="more-dd-item" onclick="this.closest('details').open=false;exportAsesorExcelNow()">⬇️ Exportar Excel</button>
+            <button type="button" class="more-dd-item" onclick="this.closest('details').open=false;openAsesorCloudScriptModal()">⚙️ Script Nube (9 p.m.)</button>
+            ${safeSheetHref ? `<a class="more-dd-item" href="${esc(safeSheetHref)}" target="_blank" rel="noopener noreferrer" onclick="this.closest('details').open=false">📊 Abrir Google Sheet ↗</a>` : ''}
+          </div>
+        </details>
       </div>
 
       <div class="asesor-kpi-grid">
-        <div class="asesor-kpi" style="border-top-color:#0B5ED7" onclick="setAsesorStatusFilter('ALL')">
+        <div class="asesor-kpi ${curFilter === 'ALL' ? 'active-kpi' : ''}" style="border-top-color:#0B5ED7" onclick="setAsesorStatusFilter('ALL')">
           <div class="asesor-kpi-lbl">Total del Mes</div>
           <div class="asesor-kpi-val">${totalCount}</div>
           <div class="asesor-kpi-amt">${money(totalAmt)}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:#16A34A" onclick="setAsesorStatusFilter('PAGADO')">
+        <div class="asesor-kpi ${curFilter === 'PAGADO' ? 'active-kpi' : ''}" style="border-top-color:#16A34A" onclick="setAsesorStatusFilter('PAGADO')">
           <div class="asesor-kpi-lbl">Pagadas</div>
           <div class="asesor-kpi-val">${pag.count}</div>
           <div class="asesor-kpi-amt">${money(pag.amt)}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:#7C3AED" onclick="setAsesorStatusFilter('PAQUETERIA_ENVIADA')">
+        <div class="asesor-kpi ${curFilter === 'PAQUETERIA_ENVIADA' ? 'active-kpi' : ''}" style="border-top-color:#7C3AED" onclick="setAsesorStatusFilter('PAQUETERIA_ENVIADA')">
           <div class="asesor-kpi-lbl">Paq. Enviada</div>
           <div class="asesor-kpi-val">${paq.count}</div>
           <div class="asesor-kpi-amt">${money(paq.amt)}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:#0891B2" onclick="setAsesorStatusFilter('PLAN_PISO')">
+        <div class="asesor-kpi ${curFilter === 'PLAN_PISO' ? 'active-kpi' : ''}" style="border-top-color:#0891B2" onclick="setAsesorStatusFilter('PLAN_PISO')">
           <div class="asesor-kpi-lbl">Plan Piso / Créd.</div>
           <div class="asesor-kpi-val">${pp.count}</div>
           <div class="asesor-kpi-amt">${money(pp.amt)}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:#DC2626" onclick="setAsesorStatusFilter('OVERDUE')">
+        <div class="asesor-kpi ${curFilter === 'OVERDUE' ? 'active-kpi' : ''}" style="border-top-color:#DC2626" onclick="setAsesorStatusFilter('OVERDUE')">
           <div class="asesor-kpi-lbl">Vencidas &gt;48h</div>
           <div class="asesor-kpi-val" style="color:${overdueCount ? 'var(--red-text)' : 'var(--text)'}">${overdueCount}</div>
           <div class="asesor-kpi-amt">${money(overdueAmt)}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:#64748B" onclick="setAsesorStatusFilter('CANCELADO')">
+        <div class="asesor-kpi ${curFilter === 'CANCELADO' ? 'active-kpi' : ''}" style="border-top-color:#64748B" onclick="setAsesorStatusFilter('CANCELADO')">
           <div class="asesor-kpi-lbl">Canceladas</div>
           <div class="asesor-kpi-val">${canc.count}</div>
           <div class="asesor-kpi-amt">${money(canc.amt)}</div>
         </div>
       </div>
 
-      <div class="split-50" style="margin-bottom:12px">
+      <button type="button" class="collapse-toggle-bar" onclick="State.asesorShowCharts=${!showCharts};renderTabContent()">
+        <span>📊 Gráficas y evolución ${selYear} (${money(yearNetAmt)})</span>
+        <span style="color:var(--primary);font-size:12px">${showCharts ? '▾ Ocultar' : '▸ Ver'}</span>
+      </button>
+      ${
+        showCharts
+          ? `<div class="split-50" style="margin-bottom:12px">
         <div class="card" style="border-left-color:#0F766E;margin-bottom:0">
           <div class="sec-head" style="margin-bottom:8px">
             <h3 class="sec-title">Distribución por Estatus</h3>
@@ -3169,23 +3198,17 @@ export function initMdSuite() {
               .join('')}
           </div>
         </div>
-      </div>
+      </div>`
+          : ''
+      }
 
       <div class="card" style="border-left-color:#0B5ED7">
         <div class="sec-head" style="margin-bottom:8px">
-          <h3 class="sec-title">Bitácora Consecutiva de Entregas (${totalCount})</h3>
-          ${curFilter !== 'ALL' ? `<button type="button" class="btn btn-sec btn-sm" onclick="setAsesorStatusFilter('ALL')">Ver todas</button>` : ''}
+          <h3 class="sec-title">Bitácora de Entregas (${totalCount})</h3>
+          ${activeFilterLabel ? `<button type="button" class="btn btn-sec btn-xs" onclick="setAsesorStatusFilter('ALL')">${esc(activeFilterLabel)} ✕</button>` : ''}
         </div>
-        <div class="row-gap" style="margin-bottom:8px">
+        <div class="row-gap" style="margin-bottom:10px">
           <input class="inp" type="search" placeholder="Buscar por Nº doc., cliente, sucursal, factura o guía..." value="${esc(State.asesorSearch || '')}" oninput="State.asesorSearch=this.value;renderAsesorListOnly()" />
-        </div>
-        <div class="chip-scroll" style="margin-bottom:10px">
-          <button type="button" class="chip ${curFilter === 'ALL' ? 'active' : ''}" onclick="setAsesorStatusFilter('ALL')">Todas</button>
-          <button type="button" class="chip ${curFilter === 'OVERDUE' ? 'active' : ''}" onclick="setAsesorStatusFilter('OVERDUE')">⚠️ +48h (${overdueCount})</button>
-          ${ASESOR_STATUS_ORDER.map((k) => {
-            const st = byStatus.get(k) || {count: 0, amt: 0};
-            return `<button type="button" class="chip ${curFilter === k ? 'active' : ''}" onclick="setAsesorStatusFilter('${k}')">${esc(ASESOR_STATUS_META[k].shortLabel)} (${st.count})</button>`;
-          }).join('')}
         </div>
         <div id="asesorListWrap" class="card-grid-2">${buildAsesorListHtml(monthRows)}</div>
       </div>
@@ -3324,10 +3347,8 @@ export function initMdSuite() {
     const delayDays = overdue ? countBusinessDaysOverdue(t.dueDate, todayIso) : 0;
     const dueYm = String(t.dueDate || '').slice(0, 7);
     const todayYm = todayIso.slice(0, 7);
-    const crossMonthBadge = !done && dueYm && todayYm && dueYm !== todayYm
-      ? (dueYm < todayYm
-          ? '<span class="badge b-warn">📆 Arrastre mes ant.</span>'
-          : '<span class="badge b-info">📆 Otro mes</span>')
+    const crossMonthNote = !done && dueYm && todayYm && dueYm !== todayYm
+      ? (dueYm < todayYm ? ' (arrastre)' : ' (otro mes)')
       : '';
     const who = t.linkType === 'MOTODRIVE' ? '🏍️ Motodrive' : `🏢 ${t.clientName || t.clientCode || 'Cliente'}`;
     const cardTone = done ? 'done' : overdue ? 'overdue' : t.priority === 'ALTA' ? 'prio-high' : t.priority === 'MEDIA' ? 'prio-med' : 'prio-low';
@@ -3341,14 +3362,13 @@ export function initMdSuite() {
           <div class="task-card-main" data-id="${esc(t.id)}" onclick="openAsesorTaskModal(this.dataset.id,'${context}')">
             <div class="task-card-badges">
               <span class="badge ${cat.badgeCls}">${cat.icon} ${esc(cat.shortLabel)}</span>
-              <span class="badge ${prio.badgeCls}">${esc(prio.label)}</span>
-              ${overdue ? `<span class="badge b-err">⚠️ ${delayDays > 0 ? `${delayDays} d. háb. atraso` : 'Vencida'}</span>` : `<span class="badge ${st.badgeCls}">${esc(st.label)}</span>`}
-              ${crossMonthBadge}
+              ${t.priority === 'ALTA' ? `<span class="badge ${prio.badgeCls}">${esc(prio.label)}</span>` : ''}
+              ${overdue ? `<span class="badge b-err">⚠️ ${delayDays > 0 ? `${delayDays}d atraso` : 'Vencida'}</span>` : done ? `<span class="badge ${st.badgeCls}">${esc(st.label)}</span>` : ''}
             </div>
             <div class="task-card-title ${done ? 'strike' : ''}">${esc(t.title)}</div>
             <div class="task-card-sub">
               <span>${esc(who)}</span>
-              <span>· 📅 ${formatDMY(t.dueDate)}</span>
+              <span>· 📅 ${formatDMY(t.dueDate)}${crossMonthNote}</span>
             </div>
             ${t.notes ? `<div class="task-card-notes">${esc(t.notes)}</div>` : ''}
           </div>
@@ -3389,7 +3409,7 @@ export function initMdSuite() {
       <div class="asesor-hero">
         <div style="min-width:0">
           <div class="asesor-hero-title">Jornada de Hoy · ${formatDMY(todayIso)}</div>
-          <div class="asesor-hero-sub">${allDoneToday.length} de ${totalWork} actividades cerradas hoy (${progressPct}%) · Arrastre automático de vencidas</div>
+          <div class="asesor-hero-sub">${allDoneToday.length} de ${totalWork} cerradas (${progressPct}%)</div>
           <div class="jornada-progress-track"><div class="jornada-progress-fill" style="width:${progressPct}%"></div></div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -3397,10 +3417,15 @@ export function initMdSuite() {
         </div>
       </div>
 
-      <div class="asesor-actions-bar" style="margin-bottom:12px">
+      <div class="asesor-actions-bar" style="margin-bottom:10px">
         <button type="button" class="btn btn-pri btn-sm" onclick="openAsesorTaskModal('','JORNADA')">+ Nueva actividad hoy</button>
-        <button type="button" class="btn btn-green btn-sm" onclick="exportJornadaPdfHd()">📄 Exportar PDF HD</button>
         <button type="button" class="btn btn-sec btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
+        <details class="more-dd">
+          <summary>⋯ Más</summary>
+          <div class="more-dd-menu">
+            <button type="button" class="more-dd-item" onclick="this.closest('details').open=false;exportJornadaPdfHd()">📄 Exportar PDF HD</button>
+          </div>
+        </details>
       </div>
 
       <div class="asesor-kpi-grid jornada-kpi-grid">
@@ -3557,43 +3582,58 @@ export function initMdSuite() {
         ? `<span class="badge b-ok">☁️ ${esc(State.asesorTasksMeta.lastCloudSyncAt)}</span>`
         : `<span class="badge b-neutral">Solo local</span>`;
 
+    const showCatChart = typeof State.asesorTasksShowChart === 'boolean' ? State.asesorTasksShowChart : window.innerWidth >= 720;
+    const showExtraFilters = !!State.asesorTasksShowFilters || curPrio !== 'ALL' || curLink !== 'ALL';
+    const activeExtraCount = (curPrio !== 'ALL' ? 1 : 0) + (curLink !== 'ALL' ? 1 : 0);
+
     return `
       <div class="asesor-hero">
         <div style="min-width:0">
           <div class="asesor-hero-title">Tareas y Actividades</div>
-          <div class="asesor-hero-sub">${openAll.length} abiertas · ${overdueAll.length} vencidas · Semana ${formatDMY(week.start)} al ${formatDMY(week.end)}</div>
+          <div class="asesor-hero-sub">${openAll.length} abiertas · ${overdueAll.length} vencidas · Sem. ${formatDMY(week.start)}–${formatDMY(week.end)}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           ${cloudBadge}
         </div>
       </div>
 
-      <div class="asesor-actions-bar" style="margin-bottom:12px">
+      <div class="asesor-actions-bar" style="margin-bottom:10px">
         <button type="button" class="btn btn-pri btn-sm" onclick="openAsesorTaskModal('','TAREAS')">+ Nueva Tarea</button>
         <button type="button" class="btn btn-sec btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
-        <button type="button" class="btn btn-green btn-sm" onclick="exportAsesorExcelNow()">⬇️ Exportar Excel</button>
+        <details class="more-dd">
+          <summary>⋯ Más</summary>
+          <div class="more-dd-menu">
+            <button type="button" class="more-dd-item" onclick="this.closest('details').open=false;exportAsesorExcelNow()">⬇️ Exportar Excel</button>
+          </div>
+        </details>
       </div>
 
       <div class="asesor-kpi-grid jornada-kpi-grid">
-        <div class="asesor-kpi" style="border-top-color:#0B5ED7" onclick="State.asesorTaskHorizon='TODAS';renderTabContent()">
+        <div class="asesor-kpi ${curHorizon === 'TODAS' ? 'active-kpi' : ''}" style="border-top-color:#0B5ED7" onclick="State.asesorTaskHorizon='TODAS';renderTabContent()">
           <div class="asesor-kpi-lbl">Activas totales</div>
           <div class="asesor-kpi-val">${openAll.length}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:#DC2626" onclick="State.asesorTaskHorizon='VENCIDAS';renderTabContent()">
+        <div class="asesor-kpi ${curHorizon === 'VENCIDAS' ? 'active-kpi' : ''}" style="border-top-color:#DC2626" onclick="State.asesorTaskHorizon='VENCIDAS';renderTabContent()">
           <div class="asesor-kpi-lbl">Vencidas</div>
           <div class="asesor-kpi-val" style="color:${overdueAll.length ? 'var(--red-text)' : 'var(--text)'}">${overdueAll.length}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:#0F766E" onclick="State.asesorTaskHorizon='SEMANA';renderTabContent()">
+        <div class="asesor-kpi ${curHorizon === 'SEMANA' ? 'active-kpi' : ''}" style="border-top-color:#0F766E" onclick="State.asesorTaskHorizon='SEMANA';renderTabContent()">
           <div class="asesor-kpi-lbl">Esta semana</div>
           <div class="asesor-kpi-val">${weekAll.length}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:#16A34A" onclick="State.asesorTaskHorizon='COMPLETADAS';renderTabContent()">
+        <div class="asesor-kpi ${curHorizon === 'COMPLETADAS' ? 'active-kpi' : ''}" style="border-top-color:#16A34A" onclick="State.asesorTaskHorizon='COMPLETADAS';renderTabContent()">
           <div class="asesor-kpi-lbl">Cerradas del mes</div>
           <div class="asesor-kpi-val" style="color:var(--green-text)">${doneMonth.length}</div>
         </div>
       </div>
 
-      <div class="card" style="border-left-color:#0F766E">
+      <button type="button" class="collapse-toggle-bar" onclick="State.asesorTasksShowChart=${!showCatChart};renderTabContent()">
+        <span>📊 Resumen por categoría${curCat !== 'ALL' ? ` · ${esc(TASK_CATEGORY_META[curCat as AsesorTaskCategory]?.shortLabel || curCat)}` : ''}</span>
+        <span style="color:var(--primary);font-size:12px">${showCatChart ? '▾ Ocultar' : '▸ Ver'}</span>
+      </button>
+      ${
+        showCatChart
+          ? `<div class="card" style="border-left-color:#0F766E">
         <div class="sec-head" style="margin-bottom:6px">
           <h3 class="sec-title">Pendientes abiertos por categoría</h3>
           ${curCat !== 'ALL' ? `<button type="button" class="btn btn-sec btn-xs" onclick="State.asesorTaskCat='ALL';renderTabContent()">Ver todas</button>` : ''}
@@ -3611,7 +3651,9 @@ export function initMdSuite() {
               </button>`;
           }).join('')}
         </div>
-      </div>
+      </div>`
+          : ''
+      }
 
       <div class="card" style="border-left-color:#0B5ED7">
         <div class="chip-scroll" style="margin-bottom:8px">
@@ -3626,7 +3668,13 @@ export function initMdSuite() {
             .map(([val, lbl]) => `<button type="button" class="chip ${curHorizon === val ? 'active' : ''}" onclick="State.asesorTaskHorizon='${val}';renderTabContent()">${lbl}</button>`)
             .join('')}
         </div>
-        <div class="grid-2" style="margin-bottom:8px">
+        <div class="row-gap" style="margin-bottom:8px">
+          <input class="inp" type="search" placeholder="Buscar por título, cliente o nota..." value="${esc(State.asesorTaskSearch || '')}" oninput="State.asesorTaskSearch=this.value;renderAsesorTasksListOnly()" />
+          <button type="button" class="btn btn-sec btn-sm" style="flex:0 0 auto" onclick="State.asesorTasksShowFilters=${!showExtraFilters};renderTabContent()">🎛️${activeExtraCount ? ` (${activeExtraCount})` : ''}</button>
+        </div>
+        ${
+          showExtraFilters
+            ? `<div class="grid-2" style="margin-bottom:10px">
           <select class="sel" onchange="State.asesorTaskPrio=this.value;renderTabContent()">
             <option value="ALL" ${curPrio === 'ALL' ? 'selected' : ''}>Prioridad: Todas</option>
             ${TASK_PRIORITY_ORDER.map((p) => `<option value="${p}" ${curPrio === p ? 'selected' : ''}>Prioridad: ${TASK_PRIORITY_META[p].label}</option>`).join('')}
@@ -3636,10 +3684,9 @@ export function initMdSuite() {
             <option value="CLIENTE" ${curLink === 'CLIENTE' ? 'selected' : ''}>Solo Clientes</option>
             <option value="MOTODRIVE" ${curLink === 'MOTODRIVE' ? 'selected' : ''}>Solo Motodrive</option>
           </select>
-        </div>
-        <div class="row-gap" style="margin-bottom:10px">
-          <input class="inp" type="search" placeholder="Buscar por título, cliente, categoría o nota..." value="${esc(State.asesorTaskSearch || '')}" oninput="State.asesorTaskSearch=this.value;renderAsesorTasksListOnly()" />
-        </div>
+        </div>`
+            : ''
+        }
         <div id="asesorTasksListWrap" class="card-grid-3">${buildAsesorTasksListHtml()}</div>
       </div>
     `;
@@ -5407,7 +5454,7 @@ async function copyTxt(){
       ? ` <span style="display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;font-size:10.5px;font-weight:800;line-height:1.25;background:${State.cobSub === 'CONTROL' ? '#fff' : 'var(--red-bg)'};color:var(--red-text)">${controlOverdueCount}</span>`
       : '';
     const header = `
-      <div class="legend-banner mod-banner-cobranza"><div class="mod-banner-left">${modIconTile('cobranza')}<div><b>Última carga (Cobranza):</b> <span style="color:var(--muted)">${esc(State.meta.cobMeta || '')}</span></div></div><span class="badge b-purple">Cobranza</span></div>
+      ${State.cobSub !== 'CONTROL' ? `<div class="legend-banner mod-banner-cobranza"><div class="mod-banner-left">${modIconTile('cobranza')}<div><b>Última carga (Cobranza):</b> <span style="color:var(--muted)">${esc(State.meta.cobMeta || '')}</span></div></div><span class="badge b-purple">Cobranza</span></div>` : ''}
       <div class="seg-tabs cob-subtabs">
         <button type="button" class="seg-tab ${State.cobSub === 'FILTRO' ? 'active' : ''}" onclick="setCobSubTab('FILTRO')">Documentos por Cobrar</button>
         <button type="button" class="seg-tab ${State.cobSub === 'CORREO' ? 'active' : ''}" onclick="setCobSubTab('CORREO')">Tabla para Correo</button>
@@ -5499,15 +5546,18 @@ async function copyTxt(){
             <div class="kpi-box" style="border-top-color:var(--cyan)"><div class="kpi-val">${res.allFiltered.length}</div><div class="kpi-lbl">Documentos</div></div>
             <div class="kpi-box" style="border-top-color:var(--green)"><div class="kpi-val" style="color:var(--primary)">${money(res.totalAmount)}</div><div class="kpi-lbl">Total</div></div>
           </div>
-          <div class="grid-2" style="margin-bottom:8px">
-            <button class="btn btn-sec btn-sm" onclick="exportCobConcentradoXlsx()">⬇️ Concentrado .xlsx</button>
-            <button class="btn btn-pri btn-sm" onclick="addCobExtraSheet()">+ Hoja Nueva</button>
+          <div class="asesor-actions-bar" style="margin-bottom:8px">
+            <button class="btn btn-green btn-sm" onclick="shareCobAllList()">📤 Compartir Listado</button>
+            <button class="btn btn-pri btn-sm" onclick="openCobMailTableModal(-1)">📊 Tabla Correo</button>
+            <details class="more-dd">
+              <summary>⋯ Más</summary>
+              <div class="more-dd-menu">
+                <button type="button" class="more-dd-item" onclick="this.closest('details').open=false;exportCobConcentradoXlsx()">⬇️ Concentrado .xlsx</button>
+                <button type="button" class="more-dd-item" onclick="this.closest('details').open=false;addCobExtraSheet()">+ Agregar Hoja Nueva</button>
+              </div>
+            </details>
           </div>
           ${State.cobExtraSheets.length ? `<div class="chip-scroll">${State.cobExtraSheets.map((s: any, i: number) => `<button class="chip active" data-idx="${i}" onclick="State.cobExtraSheets.splice(Number(this.dataset.idx),1);renderTabContent()">${esc(s.tabName)} ✕</button>`).join('')}</div>` : ''}
-          <div class="grid-2" style="margin-bottom:8px">
-            <button class="btn btn-pri btn-sm" onclick="openCobMailTableModal(-1)">📊 Tabla p/ Correo</button>
-            <button class="btn btn-green btn-sm" onclick="shareCobAllList()">📤 Compartir Listado</button>
-          </div>
           <div class="subcard" style="padding:8px 10px;margin-bottom:8px">
             <div class="field-lbl" style="margin-bottom:5px">Ordenar resultado por</div>
             <div class="seg-tabs" style="margin:0">
@@ -5578,10 +5628,23 @@ async function copyTxt(){
             <button type="button" class="btn btn-pri btn-sm" style="width:100%" onclick="copyCobSimpleList('FILTER')">📋 Copiar Listado Simple</button>
           </div>`;
 
-      return (
-        header +
-        `<div class="split-2">
-        <div class="card purple">
+      const cobFiltersCollapsed = window.innerWidth < 720 && !!res && !State.cobFiltersOpen;
+      const cobPeriodSummary =
+        State.cobPeriod === 'ALL'
+          ? 'Todas las fechas'
+          : State.cobPeriod === 'MONTH'
+            ? State.cobMonth || currentYM()
+            : State.cobDays.length
+              ? `${State.cobDays.length} día(s)`
+              : formatDMY(State.cobStart);
+      const cobFilterPanelHtml = cobFiltersCollapsed
+        ? `<div class="filter-summary-bar">
+            <div style="min-width:0;flex:1">
+              <b>🔎 Filtro activo:</b> ${esc(cobPeriodSummary)} · ${esc(State.cobSerie === 'ALL' ? 'Todas' : State.cobSerie)}${State.cobSearch ? ` · "${esc(State.cobSearch)}"` : ''}
+            </div>
+            <button type="button" class="btn btn-sec btn-xs" onclick="State.cobFiltersOpen=true;renderTabContent()">Editar filtros</button>
+          </div>`
+        : `<div class="card purple">
           <div class="seg-tabs">
             <button class="seg-tab ${State.cobPeriod === 'ALL' ? 'active' : ''}" onclick="State.cobPeriod='ALL';renderTabContent()">TODO</button>
             <button class="seg-tab ${State.cobPeriod === 'DAY' ? 'active' : ''}" onclick="State.cobPeriod='DAY';State.cobStart=todayISO();State.cobEnd=todayISO();renderTabContent()">POR DÍA</button>
@@ -5604,7 +5667,12 @@ async function copyTxt(){
             <input id="cobAfterDocInp" class="inp mono" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="Ej. 900105 (muestra solo posteriores)" value="${esc(State.cobAfterDoc || '')}" oninput="State.cobAfterDoc=this.value.replace(/[^0-9]/g,'');this.value=State.cobAfterDoc"/>
           </div>
           <button class="btn btn-pri" style="width:100%" onclick="runCobFilter()">Aplicar Filtro y Generar</button>
-        </div>
+        </div>`;
+
+      return (
+        header +
+        `<div class="split-2">
+        ${cobFilterPanelHtml}
         <div>${resHtml}</div>
       </div>`
       );
@@ -6281,6 +6349,7 @@ async function copyTxt(){
     return Number.isSafeInteger(n) ? n : null;
   }
   function runCobFilter(silent = false) {
+    if (!silent) State.cobFiltersOpen = false;
     const cMap = new Map<string, string>(State.clients.map((c: any) => [c.code.toUpperCase(), c.name]));
     const rawSearch = String(State.cobSearch || '').trim();
     const searchTokens = rawSearch.includes(',') || rawSearch.includes(';')
@@ -8499,10 +8568,21 @@ async function copyTxt(){
             })
             .join('');
 
-    return `
-      ${envHeader}
-      <div class="split-2">
-        <div class="card cyan">
+    const envFiltersCollapsed = window.innerWidth < 720 && !!State.envApplied && !State.envFiltersOpen;
+    const envPeriodSummary =
+      State.envPeriod === 'ALL'
+        ? 'Todas las fechas'
+        : State.envPeriod === 'MONTH'
+          ? State.envMonth || currentYM()
+          : formatDMY(State.envDate);
+    const envFilterPanelHtml = envFiltersCollapsed
+      ? `<div class="filter-summary-bar">
+          <div style="min-width:0;flex:1">
+            <b>🔎 Filtro activo:</b> ${esc(envPeriodSummary)} · ${esc(State.envCarrier === 'ALL' ? 'Todas' : State.envCarrier)}${State.envSearch ? ` · "${esc(State.envSearch)}"` : ''}
+          </div>
+          <button type="button" class="btn btn-sec btn-xs" onclick="State.envFiltersOpen=true;renderTabContent()">Editar filtros</button>
+        </div>`
+      : `<div class="card cyan">
           <div class="seg-tabs">
             <button class="seg-tab ${State.envPeriod === 'ALL' ? 'active' : ''}" onclick="State.envPeriod='ALL';renderTabContent()">TODO</button>
             <button class="seg-tab ${State.envPeriod === 'DAY' ? 'active' : ''}" onclick="State.envPeriod='DAY';State.envDate=todayISO();renderTabContent()">POR DÍA</button>
@@ -8517,7 +8597,12 @@ async function copyTxt(){
           <label class="field-lbl">Buscar cliente o guía</label>
           <input class="inp" placeholder="Código, nombre, razón social o guía..." style="margin-bottom:10px" value="${esc(State.envSearch)}" oninput="State.envSearch=this.value" onkeydown="if(event.key==='Enter')applyEnvFilter()" />
           <button class="btn btn-pri" style="width:100%" onclick="applyEnvFilter()">Aplicar Filtro</button>
-        </div>
+        </div>`;
+
+    return `
+      ${envHeader}
+      <div class="split-2">
+        ${envFilterPanelHtml}
         <div>${resHtml}</div>
       </div>`;
   }
@@ -8532,6 +8617,7 @@ async function copyTxt(){
     });
   }
   function applyEnvFilter(silent = false) {
+    if (!silent) State.envFiltersOpen = false;
     const cMap = new Map<string, string>(State.clients.map((c: any) => [c.code.toUpperCase(), c.name]));
     const q = norm(State.envSearch);
     const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -9683,7 +9769,7 @@ async function copyTxt(){
       ],
     } satisfies ShareDocPayload;
 
-    const cliBanner = `<div class="legend-banner mod-banner-clientes"><div class="mod-banner-left">${modIconTile('clientes')}<div><b>Clientes y Vista 360°:</b> <span style="color:var(--muted)">${esc(State.meta.cliUpdated || 'Precargada')}</span></div></div><span class="badge b-ok">${State.clients.length} clientes</span></div>
+    const cliBanner = `${State.cliSub !== 'VISTA360' ? `<div class="legend-banner mod-banner-clientes"><div class="mod-banner-left">${modIconTile('clientes')}<div><b>Clientes y Vista 360°:</b> <span style="color:var(--muted)">${esc(State.meta.cliUpdated || 'Precargada')}</span></div></div><span class="badge b-ok">${State.clients.length} clientes</span></div>` : ''}
       <div class="seg-tabs" style="margin-bottom:10px">
         <button type="button" class="seg-tab ${State.cliSub !== 'VISTA360' ? 'active' : ''}" onclick="setCliSubTab('CARTERA')">📊 Cartera</button>
         <button type="button" class="seg-tab ${State.cliSub === 'VISTA360' ? 'active' : ''}" onclick="setCliSubTab('VISTA360')">🎯 Vista 360°${State.cli360Code ? ` · ${esc(State.cli360Code)}` : ''}</button>
@@ -10265,39 +10351,36 @@ async function copyTxt(){
       </div>
 
       <div class="asesor-kpi-grid jornada-kpi-grid">
-        <div class="asesor-kpi" style="border-top-color:var(--green)" onclick="setCli360Section('VENTAS')">
+        <div class="asesor-kpi ${sec === 'VENTAS' ? 'active-kpi' : ''}" style="border-top-color:var(--green)" onclick="setCli360Section('${sec === 'VENTAS' ? 'ALL' : 'VENTAS'}')">
           <div class="asesor-kpi-lbl">Ventas (${venPct}%)</div>
           <div class="asesor-kpi-val" style="color:var(--green-text)">${money(facturado)}</div>
           <div class="asesor-kpi-amt">Obj: ${money(objetivo)}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:var(--purple)" onclick="setCli360Section('COBRANZA')">
+        <div class="asesor-kpi ${sec === 'COBRANZA' ? 'active-kpi' : ''}" style="border-top-color:var(--purple)" onclick="setCli360Section('${sec === 'COBRANZA' ? 'ALL' : 'COBRANZA'}')">
           <div class="asesor-kpi-lbl">Por Cobrar</div>
           <div class="asesor-kpi-val" style="color:${cobTotal > 0 ? 'var(--purple-text)' : 'var(--text)'}">${money(cobTotal)}</div>
           <div class="asesor-kpi-amt">${cobDocs.length} doc(s)${mailPendingFin ? ` · ${mailPendingFin} Fin.` : ''}</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:var(--cyan)" onclick="setCli360Section('ENVIOS')">
+        <div class="asesor-kpi ${sec === 'ENVIOS' ? 'active-kpi' : ''}" style="border-top-color:var(--cyan)" onclick="setCli360Section('${sec === 'ENVIOS' ? 'ALL' : 'ENVIOS'}')">
           <div class="asesor-kpi-lbl">Envíos</div>
           <div class="asesor-kpi-val" style="color:var(--primary)">${envDocs.length}</div>
           <div class="asesor-kpi-amt">${envEnRuta} en ruta · ${envEntregados} ok</div>
         </div>
-        <div class="asesor-kpi" style="border-top-color:${cliTasksOverdue ? 'var(--red)' : '#0F766E'}" onclick="setCli360Section('TAREAS')">
+        <div class="asesor-kpi ${sec === 'TAREAS' ? 'active-kpi' : ''}" style="border-top-color:${cliTasksOverdue ? 'var(--red)' : '#0F766E'}" onclick="setCli360Section('${sec === 'TAREAS' ? 'ALL' : 'TAREAS'}')">
           <div class="asesor-kpi-lbl">Tareas</div>
           <div class="asesor-kpi-val" style="color:${cliTasksOverdue ? 'var(--red-text)' : 'var(--text)'}">${cliTasks.length}</div>
           <div class="asesor-kpi-amt">${cliTasksOverdue ? `${cliTasksOverdue} vencida(s)` : 'Al corriente'}</div>
         </div>
       </div>
 
-      <div class="chip-scroll" style="margin-bottom:10px">
-        ${[
-          ['ALL', '✨ Todo'],
-          ['VENTAS', `💰 Ventas (${venPct}%)`],
-          ['COBRANZA', `🧾 Cobranza (${cobDocs.length})`],
-          ['ENVIOS', `🚚 Envíos (${envDocs.length})`],
-          ['TAREAS', `📋 Tareas (${cliTasks.length})`],
-        ]
-          .map(([k, l]) => `<button type="button" class="chip ${sec === k ? 'active' : ''}" onclick="setCli360Section('${k}')">${l}</button>`)
-          .join('')}
-      </div>
+      ${
+        !showAll
+          ? `<div class="filter-summary-bar">
+              <span>Mostrando sección: <b>${esc(sec)}</b></span>
+              <button type="button" class="btn btn-sec btn-xs" onclick="setCli360Section('ALL')">✨ Ver todo 360°</button>
+            </div>`
+          : ''
+      }
 
       <div class="${showAll ? 'card-grid-2' : ''}">
         ${showAll || sec === 'VENTAS' ? ventasBlockHtml : ''}
@@ -11468,7 +11551,11 @@ async function copyTxt(){
     const nextMdus = `MDUS-${String(State.mdusSeq).padStart(3, '0')}`;
     const storageLbl = getLocalStorageUsageLabel();
     openModal(`
-      <div class="sec-head"><h3 class="sec-title">INFORMACIÓN DE LA APLICACIÓN</h3><button class="btn btn-sec btn-sm" onclick="closeModal()">✕</button></div>
+      <div class="sec-head"><h3 class="sec-title">MENÚ Y CONFIGURACIÓN</h3><button class="btn btn-sec btn-sm" onclick="closeModal()">✕</button></div>
+      <div class="grid-2" style="margin-bottom:10px">
+        <button type="button" class="btn btn-pri btn-sm" onclick="closeModal();selectTab('cargas')">☁️ Centro de Cargas</button>
+        <button type="button" class="btn btn-sec btn-sm" onclick="closeModal();openNotificationsModal()">🔔 Notificaciones</button>
+      </div>
       <div class="subcard">
         <div style="display:flex;justify-content:space-between"><span>Nombre</span><b>MD SUITE MCL V5.5</b></div><div class="divider"></div>
         <div style="display:flex;justify-content:space-between"><span>Marca</span><b>Refacciones MD</b></div><div class="divider"></div>
@@ -12281,6 +12368,12 @@ async function copyTxt(){
     maybeRunScheduledReminders();
   }, 60 * 1000);
   attachButtonClickSoundListener();
+  document.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    document.querySelectorAll('details.more-dd[open]').forEach((d) => {
+      if (!target || !d.contains(target)) (d as HTMLDetailsElement).open = false;
+    });
+  });
   const tabContentEl = document.getElementById('tabContent');
   if (tabContentEl) {
     tabContentEl.addEventListener('input', () => scheduleWorkspaceSave(260), true);

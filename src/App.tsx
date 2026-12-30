@@ -246,15 +246,25 @@ export default function App() {
             <span className="secure-pill show-wide">🛡️ Local · Seguro</span>
             <button
               type="button"
-              className="clients-pill"
+              className="clients-pill show-wide"
               onClick={() => w().selectTab?.('clientes')}
               title="Ir a Clientes"
             >
               <span className="dot"></span>
               <span id="topClientsCount">3</span>
-              <span className="show-wide" style={{fontWeight: 600, color: '#DBEAFE'}}>
+              <span style={{fontWeight: 600, color: '#DBEAFE'}}>
                 clientes
               </span>
+            </button>
+            <button
+              type="button"
+              id="topCargasBtn"
+              className="icon-circle-btn show-mobile-only"
+              onClick={() => w().selectTab?.('cargas')}
+              title="Centro de Cargas y Reportes"
+              aria-label="Centro de Cargas y Reportes"
+            >
+              ☁️
             </button>
             <button
               type="button"
@@ -270,7 +280,7 @@ export default function App() {
             <button
               type="button"
               id="soundToggleBtn"
-              className="icon-circle-btn"
+              className="icon-circle-btn show-wide"
               onClick={() => w().toggleSoundQuick?.()}
               title="Activar o silenciar sonidos"
             >
@@ -279,7 +289,7 @@ export default function App() {
             <button
               type="button"
               id="themeToggleBtn"
-              className="icon-circle-btn"
+              className="icon-circle-btn show-wide"
               onClick={() => w().toggleThemeQuick?.()}
               title="Cambiar tema claro u oscuro"
             >
@@ -289,7 +299,7 @@ export default function App() {
               type="button"
               className="icon-circle-btn"
               onClick={() => w().openAppInfoModal?.()}
-              title="Información de la aplicación"
+              title="Menú, apariencia y configuración"
             >
               ⋮
             </button>
