@@ -29,6 +29,7 @@ import {
   ASESOR_STATUS_ORDER,
   buildAsesorAppsScriptCode,
   buildAsesorExcelWorkbook,
+  getAsesorEffectiveMonth,
   normalizeAsesorStatus,
   statusLabelFromKey,
   type AsesorExcelPayloadRow,
@@ -1528,6 +1529,11 @@ export function initMdSuite() {
   }
 
   // ---------- Compartir Profesional: PDF + Imagen HD + Excel + Texto ----------
+  type ShareConfirmOpts = {
+    label: string;
+    hint: string;
+    onConfirm: () => void;
+  };
   let activeShareState: {
     doc: ShareDocPayload;
     pngDataUrl: string;
@@ -1539,9 +1545,29 @@ export function initMdSuite() {
     excelBlob?: Blob;
     excelUrl?: string;
     excelFilename?: string;
+    confirmOpts?: ShareConfirmOpts;
+    confirmed?: boolean;
   } | null = null;
 
-  async function shareViaSystemMenu(text: string, title = 'Refacciones MD', customDoc?: ShareDocPayload) {
+  function maybeConfirmActiveShare() {
+    if (!activeShareState?.confirmOpts || activeShareState.confirmed) return;
+    const chk = document.getElementById('shareConfirmBackupChk') as HTMLInputElement | null;
+    if (chk?.checked) {
+      activeShareState.confirmed = true;
+      try {
+        activeShareState.confirmOpts.onConfirm();
+      } catch (e) {
+        console.warn('share confirm callback error:', e);
+      }
+    }
+  }
+
+  async function shareViaSystemMenu(
+    text: string,
+    title = 'Refacciones MD',
+    customDoc?: ShareDocPayload,
+    confirmOpts?: ShareConfirmOpts,
+  ) {
     const doc: ShareDocPayload = customDoc
       ? {
           ...customDoc,
@@ -1592,6 +1618,8 @@ export function initMdSuite() {
       excelBlob: excelRes?.blob,
       excelUrl,
       excelFilename: excelRes?.filename,
+      confirmOpts,
+      confirmed: false,
     };
 
     const excelRowHtml =
@@ -1601,6 +1629,16 @@ export function initMdSuite() {
             <button type="button" class="btn btn-sec btn-sm" style="min-height:46px" onclick="downloadActiveExcel()">⬇️ Descargar Excel</button>
           </div>`
         : '';
+
+    const confirmBoxHtml = confirmOpts
+      ? `<label class="subcard" style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;margin-bottom:10px;cursor:pointer;border-color:var(--primary)">
+          <input type="checkbox" id="shareConfirmBackupChk" class="cob-chk" style="margin-top:2px;flex-shrink:0" />
+          <div style="font-size:12px;line-height:1.4">
+            <div style="font-weight:800;color:var(--text)">${esc(confirmOpts.label)}</div>
+            <div style="color:var(--muted)">${esc(confirmOpts.hint)}</div>
+          </div>
+        </label>`
+      : '';
 
     openModal(`
       <div class="sec-head">
@@ -1614,6 +1652,8 @@ export function initMdSuite() {
       <div class="subcard" style="padding:8px;margin-bottom:10px;background:#EEF2F7">
         <img src="${png.dataUrl}" alt="Vista previa del documento" style="width:100%;display:block;border-radius:10px;border:1px solid var(--border)" />
       </div>
+
+      ${confirmBoxHtml}
 
       <div class="grid-2" style="margin-bottom:8px">
         <button type="button" class="btn btn-pri" onclick="shareActivePdf()">📄 Enviar PDF</button>
@@ -1633,18 +1673,21 @@ export function initMdSuite() {
 
   async function shareActivePdf() {
     if (!activeShareState) return;
+    maybeConfirmActiveShare();
     const file = new File([activeShareState.pdfBlob], activeShareState.pdfFilename, {type: 'application/pdf'});
     await shareFileWithFallback(file, activeShareState.doc.title, toast);
   }
 
   async function shareActivePng() {
     if (!activeShareState) return;
+    maybeConfirmActiveShare();
     const file = new File([activeShareState.pngBlob], activeShareState.pngFilename, {type: 'image/png'});
     await shareFileWithFallback(file, activeShareState.doc.title, toast);
   }
 
   async function shareActiveExcel() {
     if (!activeShareState?.excelBlob || !activeShareState.excelFilename) return;
+    maybeConfirmActiveShare();
     const file = new File([activeShareState.excelBlob], activeShareState.excelFilename, {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
@@ -1653,27 +1696,32 @@ export function initMdSuite() {
 
   async function downloadActivePdf() {
     if (!activeShareState) return;
+    maybeConfirmActiveShare();
     await downloadBlobUniversal(activeShareState.pdfBlob, activeShareState.pdfFilename, activeShareState.doc.title, toast);
   }
 
   async function downloadActivePng() {
     if (!activeShareState) return;
+    maybeConfirmActiveShare();
     await downloadBlobUniversal(activeShareState.pngBlob, activeShareState.pngFilename, activeShareState.doc.title, toast);
   }
 
   async function downloadActiveExcel() {
     if (!activeShareState?.excelBlob || !activeShareState.excelFilename) return;
+    maybeConfirmActiveShare();
     await downloadBlobUniversal(activeShareState.excelBlob, activeShareState.excelFilename, activeShareState.doc.title, toast);
   }
 
   async function shareActiveText() {
     if (!activeShareState) return;
+    maybeConfirmActiveShare();
     const {text, title} = activeShareState.doc;
     await shareTextWithFallback(text, title, toast);
   }
 
   function copyActiveShareText() {
     if (!activeShareState) return;
+    maybeConfirmActiveShare();
     copyText(activeShareState.doc.text, 'Texto copiado al portapapeles');
   }
   async function copyText(text: string, msg = 'Copiado al portapapeles') {
@@ -2470,7 +2518,54 @@ export function initMdSuite() {
     }
     if (touched > 0) {
       persistAsesorLedger(true);
+      void syncAsesorLedgerWithCloud(true);
     }
+  }
+  function markEnvGuidesSharedToClient(items: any[]) {
+    if (!Array.isArray(items) || !items.length) return;
+    const nowIso = new Date().toISOString();
+    if (!State.meta.sentGuides || typeof State.meta.sentGuides !== 'object') {
+      State.meta.sentGuides = {};
+    }
+    let markedCount = 0;
+    let ledgerTouched = 0;
+    const normStr = (v: any) => String(v || '').trim().toUpperCase();
+
+    for (const it of items) {
+      const gCode = normStr(it?.guide);
+      if (gCode) {
+        State.meta.sentGuides[gCode] = nowIso;
+        markedCount++;
+      }
+      const cliCode = normStr(it?.clientCode);
+      const ref = normStr(it?.reference);
+      for (const row of (State.asesorLedger || []) as AsesorLedgerRow[]) {
+        const matchByGuide = gCode && normStr(row.guide) === gCode;
+        const matchByRef = cliCode && ref && normStr(row.clientCode) === cliCode && normStr(row.reference) === ref;
+        if (!matchByGuide && !matchByRef) continue;
+        if (gCode && !row.guide) {
+          row.guide = String(it.guide || '').trim();
+          ledgerTouched++;
+        }
+        if (it?.carrier && !row.carrier) {
+          row.carrier = String(it.carrier || '').trim();
+          ledgerTouched++;
+        }
+        if (!row.guideDate) {
+          row.guideDate = nowIso.slice(0, 10);
+          ledgerTouched++;
+        }
+        if (advanceAutoStatus(row, 'PAQUETERIA_ENVIADA', nowIso)) ledgerTouched++;
+      }
+    }
+
+    LS.set(LS_KEYS.META, State.meta);
+    if (ledgerTouched > 0) {
+      persistAsesorLedger(true);
+      void syncAsesorLedgerWithCloud(true);
+    }
+    toast(`✓ ${markedCount || items.length} guía(s) confirmadas como enviadas y respaldadas`);
+    if (State.tab === 'envios') renderTabContent();
   }
   function buildAsesorExcelRows(): AsesorExcelPayloadRow[] {
     return [...(State.asesorLedger || [])]
@@ -2831,7 +2926,7 @@ export function initMdSuite() {
     }, 120);
   }
   function getAsesorMonthRows(ym: string): AsesorLedgerRow[] {
-    return (State.asesorLedger || []).filter((r: AsesorLedgerRow) => String(r.docDate || '').startsWith(ym));
+    return (State.asesorLedger || []).filter((r: AsesorLedgerRow) => getAsesorEffectiveMonth(r) === ym);
   }
   function buildAsesorListHtml(precomputedMonthRows?: AsesorLedgerRow[]): string {
     const ym = State.asesorMonth || currentYM();
@@ -2863,6 +2958,9 @@ export function initMdSuite() {
         const meta = ASESOR_STATUS_META[r.status];
         const pm = computeAsesorPayMetrics(r);
         const gm = computeAsesorGuideMetrics(r);
+        const docYm = String(r.docDate || '').slice(0, 7);
+        const effYm = getAsesorEffectiveMonth(r);
+        const isCrossMonthPaid = !!(r.paySentAt && effYm && docYm && effYm !== docYm);
         return `<div class="asesor-row-card ${pm.overdue ? 'overdue' : ''}" data-key="${esc(r.docKey)}" onclick="openAsesorEditModal(this.dataset.key)">
           <div class="asesor-row-top">
             <div style="min-width:0;flex:1">
@@ -2871,10 +2969,11 @@ export function initMdSuite() {
                 <b class="mono" style="font-size:13.5px">${esc(r.docNumber)}</b>
                 <span class="badge ${meta.badgeCls}">${esc(meta.shortLabel)}</span>
                 ${r.statusOrigin === 'MANUAL' ? '<span class="badge b-neutral" style="font-size:10px">Manual</span>' : ''}
+                ${isCrossMonthPaid ? `<span class="badge b-info" style="font-size:10px">📅 Gen: ${formatDMY(r.docDate)}</span>` : ''}
                 ${pm.overdue ? '<span class="badge b-err">⚠️ +48h</span>' : ''}
               </div>
               <div style="font-size:13px;font-weight:700;color:var(--text)">${esc(r.clientName)}${r.branch ? ` <span style="font-weight:500;color:var(--muted)">· ${esc(r.branch)}</span>` : ''}</div>
-              <div style="font-size:11.5px;color:var(--muted)">${formatDMY(r.docDate)}${r.reference ? ` · Ref: ${esc(r.reference)}` : ''}</div>
+              <div style="font-size:11.5px;color:var(--muted)">${isCrossMonthPaid ? `Pago: ${formatDMY(String(r.paySentAt).slice(0, 10))} · Gen: ${formatDMY(r.docDate)}` : formatDMY(r.docDate)}${r.reference ? ` · Ref: ${esc(r.reference)}` : ''}</div>
             </div>
             <div style="text-align:right;flex-shrink:0">
               <div class="head-font" style="font-size:17px;font-weight:800;color:var(--text)">${money(r.amount)}</div>
@@ -2904,7 +3003,7 @@ export function initMdSuite() {
     const subTabsHtml = `
       <div class="seg-tabs asesor-subtabs">
         <button type="button" class="seg-tab ${sub === 'JORNADA' ? 'active' : ''}" onclick="setAsesorSubTab('JORNADA')">Jornada de Hoy${jCount ? ` <span class="asesor-tab-badge">${jCount}</span>` : ''}</button>
-        <button type="button" class="seg-tab ${sub === 'TAREAS' ? 'active' : ''}" onclick="setAsesorSubTab('TAREAS')">Tareas${tOpenCount ? ` <span class="asesor-tab-badge">${tOpenCount}</span>` : ''}</button>
+        <button type="button" class="seg-tab ${sub === 'TAREAS' ? 'active' : ''}" onclick="setAsesorSubTab('TAREAS')">Tareas y Actividades${tOpenCount ? ` <span class="asesor-tab-badge">${tOpenCount}</span>` : ''}</button>
       </div>`;
 
     if (sub === 'TAREAS') return subTabsHtml + renderAsesorTareas();
@@ -2922,10 +3021,10 @@ export function initMdSuite() {
     const monthBuckets = Array.from({length: 12}, () => ({count: 0, amt: 0}));
     const monthRows: AsesorLedgerRow[] = [];
     for (const r of (State.asesorLedger || []) as AsesorLedgerRow[]) {
-      const dd = String(r.docDate || '');
-      if (dd.startsWith(ym)) monthRows.push(r);
-      if (dd.startsWith(yearPrefix) && r.status !== 'CANCELADO') {
-        const mIdx = Number(dd.slice(5, 7)) - 1;
+      const effYm = getAsesorEffectiveMonth(r);
+      if (effYm === ym) monthRows.push(r);
+      if (effYm.startsWith(yearPrefix) && r.status !== 'CANCELADO') {
+        const mIdx = Number(effYm.slice(5, 7)) - 1;
         if (mIdx >= 0 && mIdx < 12) {
           monthBuckets[mIdx].count++;
           monthBuckets[mIdx].amt += Number(r.amount) || 0;
@@ -2994,7 +3093,7 @@ export function initMdSuite() {
 
       <div class="asesor-actions-bar" style="margin-bottom:12px">
         <button type="button" class="btn btn-pri btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>
-          ${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Sincronizar Nube'}
+          ${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}
         </button>
         <button type="button" class="btn btn-green btn-sm" onclick="exportAsesorExcelNow()">⬇️ Exportar Excel</button>
         <button type="button" class="btn btn-sec btn-sm" onclick="openAsesorCloudScriptModal()">⚙️ Script Nube (9 p.m.)</button>
@@ -3223,6 +3322,13 @@ export function initMdSuite() {
     const overdue = isTaskOverdue(t, todayIso);
     const done = t.status === 'COMPLETADA';
     const delayDays = overdue ? countBusinessDaysOverdue(t.dueDate, todayIso) : 0;
+    const dueYm = String(t.dueDate || '').slice(0, 7);
+    const todayYm = todayIso.slice(0, 7);
+    const crossMonthBadge = !done && dueYm && todayYm && dueYm !== todayYm
+      ? (dueYm < todayYm
+          ? '<span class="badge b-warn">📆 Arrastre mes ant.</span>'
+          : '<span class="badge b-info">📆 Otro mes</span>')
+      : '';
     const who = t.linkType === 'MOTODRIVE' ? '🏍️ Motodrive' : `🏢 ${t.clientName || t.clientCode || 'Cliente'}`;
     const cardTone = done ? 'done' : overdue ? 'overdue' : t.priority === 'ALTA' ? 'prio-high' : t.priority === 'MEDIA' ? 'prio-med' : 'prio-low';
 
@@ -3237,6 +3343,7 @@ export function initMdSuite() {
               <span class="badge ${cat.badgeCls}">${cat.icon} ${esc(cat.shortLabel)}</span>
               <span class="badge ${prio.badgeCls}">${esc(prio.label)}</span>
               ${overdue ? `<span class="badge b-err">⚠️ ${delayDays > 0 ? `${delayDays} d. háb. atraso` : 'Vencida'}</span>` : `<span class="badge ${st.badgeCls}">${esc(st.label)}</span>`}
+              ${crossMonthBadge}
             </div>
             <div class="task-card-title ${done ? 'strike' : ''}">${esc(t.title)}</div>
             <div class="task-card-sub">
@@ -3292,9 +3399,8 @@ export function initMdSuite() {
 
       <div class="asesor-actions-bar" style="margin-bottom:12px">
         <button type="button" class="btn btn-pri btn-sm" onclick="openAsesorTaskModal('','JORNADA')">+ Nueva actividad hoy</button>
-        <button type="button" class="btn btn-sec btn-sm" onclick="copyJornadaSummary()">📋 Copiar resumen</button>
-        <button type="button" class="btn btn-green btn-sm" onclick="exportAsesorExcelNow()">⬇️ Exportar Excel</button>
-        <button type="button" class="btn btn-sec btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
+        <button type="button" class="btn btn-green btn-sm" onclick="exportJornadaPdfHd()">📄 Exportar PDF HD</button>
+        <button type="button" class="btn btn-sec btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
       </div>
 
       <div class="asesor-kpi-grid jornada-kpi-grid">
@@ -3356,6 +3462,12 @@ export function initMdSuite() {
     `;
   }
 
+  function getNextMonthPrefix(isoDate: string): string {
+    const [ty, tm] = String(isoDate || '').split('-').map(Number);
+    if (!ty || !tm) return '';
+    return tm === 12 ? `${ty + 1}-01` : `${ty}-${String(tm + 1).padStart(2, '0')}`;
+  }
+
   function filterAsesorTasksForView(live: AsesorTask[], todayIso: string): AsesorTask[] {
     const horizon = State.asesorTaskHorizon || 'SEMANA';
     const cat = State.asesorTaskCat || 'ALL';
@@ -3364,6 +3476,7 @@ export function initMdSuite() {
     const q = norm(State.asesorTaskSearch || '');
     const week = getWeekRangeISO(todayIso);
     const monthPrefix = todayIso.slice(0, 7);
+    const nextMonthPrefix = getNextMonthPrefix(todayIso);
 
     return live
       .filter((t) => {
@@ -3372,15 +3485,19 @@ export function initMdSuite() {
         } else if (horizon === 'SEMANA') {
           if (!isTaskOpen(t)) return false;
           const due = String(t.dueDate || '');
-          if (!(due <= week.end)) return false; // includes overdue + rest of week
+          if (!(due <= week.end)) return false; // includes overdue + rest of week (even across month boundary)
         } else if (horizon === 'MES') {
           if (!isTaskOpen(t)) return false;
           const due = String(t.dueDate || '');
           if (!(due.startsWith(monthPrefix) || due < todayIso)) return false;
+        } else if (horizon === 'PROX_MES') {
+          if (!isTaskOpen(t)) return false;
+          const due = String(t.dueDate || '');
+          if (!(nextMonthPrefix && due >= `${nextMonthPrefix}-01`)) return false;
         } else if (horizon === 'COMPLETADAS') {
           if (t.status !== 'COMPLETADA') return false;
         } else if (horizon === 'TODAS') {
-          // show all non-deleted
+          // show all non-deleted across all months
         }
         if (cat !== 'ALL' && t.category !== cat) return false;
         if (prio !== 'ALL' && t.priority !== prio) return false;
@@ -3416,10 +3533,16 @@ export function initMdSuite() {
     const live: AsesorTask[] = (State.asesorTasks || []).filter((t: AsesorTask) => !t.deleted);
     const week = getWeekRangeISO(todayIso);
     const monthPrefix = todayIso.slice(0, 7);
+    const nextMonthPrefix = getNextMonthPrefix(todayIso);
 
     const openAll: AsesorTask[] = live.filter((t: AsesorTask) => isTaskOpen(t));
     const overdueAll = openAll.filter((t: AsesorTask) => isTaskOverdue(t, todayIso));
     const weekAll = openAll.filter((t: AsesorTask) => String(t.dueDate || '') <= week.end);
+    const monthAll = openAll.filter((t: AsesorTask) => {
+      const d = String(t.dueDate || '');
+      return d.startsWith(monthPrefix) || d < todayIso;
+    });
+    const nextMonthAll = openAll.filter((t: AsesorTask) => nextMonthPrefix && String(t.dueDate || '') >= `${nextMonthPrefix}-01`);
     const doneMonth = live.filter((t: AsesorTask) => t.status === 'COMPLETADA' && String(t.completedAt || '').startsWith(monthPrefix));
 
     const maxCatCnt = Math.max(1, ...TASK_CATEGORY_ORDER.map((k) => openAll.filter((t) => t.category === k).length));
@@ -3437,7 +3560,7 @@ export function initMdSuite() {
     return `
       <div class="asesor-hero">
         <div style="min-width:0">
-          <div class="asesor-hero-title">Tareas y Pendientes · Clientes y Motodrive</div>
+          <div class="asesor-hero-title">Tareas y Actividades</div>
           <div class="asesor-hero-sub">${openAll.length} abiertas · ${overdueAll.length} vencidas · Semana ${formatDMY(week.start)} al ${formatDMY(week.end)}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -3447,9 +3570,8 @@ export function initMdSuite() {
 
       <div class="asesor-actions-bar" style="margin-bottom:12px">
         <button type="button" class="btn btn-pri btn-sm" onclick="openAsesorTaskModal('','TAREAS')">+ Nueva Tarea</button>
-        <button type="button" class="btn btn-sec btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Sincronizar Nube'}</button>
+        <button type="button" class="btn btn-sec btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
         <button type="button" class="btn btn-green btn-sm" onclick="exportAsesorExcelNow()">⬇️ Exportar Excel</button>
-        <button type="button" class="btn btn-sec btn-sm" onclick="openAsesorCloudScriptModal()">⚙️ Script Nube (9 p.m.)</button>
       </div>
 
       <div class="asesor-kpi-grid jornada-kpi-grid">
@@ -3495,10 +3617,11 @@ export function initMdSuite() {
         <div class="chip-scroll" style="margin-bottom:8px">
           ${[
             ['SEMANA', `Esta semana (${weekAll.length})`],
-            ['MES', 'Este mes'],
+            ['MES', `Este mes (${monthAll.length})`],
+            ['PROX_MES', `Próx. mes+ (${nextMonthAll.length})`],
             ['VENCIDAS', `⚠️ Vencidas (${overdueAll.length})`],
             ['COMPLETADAS', '✅ Completadas'],
-            ['TODAS', 'Todas'],
+            ['TODAS', `Todas (${live.length})`],
           ]
             .map(([val, lbl]) => `<button type="button" class="chip ${curHorizon === val ? 'active' : ''}" onclick="State.asesorTaskHorizon='${val}';renderTabContent()">${lbl}</button>`)
             .join('')}
@@ -3753,6 +3876,72 @@ export function initMdSuite() {
     const done = live.filter((t: AsesorTask) => classifyTaskForJornada(t, todayIso) === 'DONE_TODAY');
     const txt = buildJornadaClipboardText(todayIso, overdue, today, done, getAsesorAdvisorName(), formatDMY);
     copyText(txt, 'Resumen de Jornada de Hoy copiado');
+  }
+
+  async function exportJornadaPdfHd() {
+    const todayIso = todayISO();
+    const live = (State.asesorTasks || []).filter((t: AsesorTask) => !t.deleted).sort(sortTasksByPriorityAndDue);
+    const overdue = live.filter((t: AsesorTask) => classifyTaskForJornada(t, todayIso) === 'OVERDUE');
+    const today = live.filter((t: AsesorTask) => classifyTaskForJornada(t, todayIso) === 'TODAY');
+    const done = live.filter((t: AsesorTask) => classifyTaskForJornada(t, todayIso) === 'DONE_TODAY');
+    const totalWork = overdue.length + today.length + done.length;
+    const progressPct = totalWork > 0 ? Math.round((done.length / totalWork) * 100) : 0;
+    const highCount = [...overdue, ...today].filter((t) => t.priority === 'ALTA').length;
+
+    const toRow = (estado: string, t: AsesorTask): string[] => {
+      const cat = TASK_CATEGORY_META[t.category]?.shortLabel || t.category;
+      const prio = TASK_PRIORITY_META[t.priority]?.label || t.priority;
+      const who = t.linkType === 'MOTODRIVE' ? 'Motodrive' : (t.clientName || t.clientCode || 'Cliente');
+      const desc = t.notes ? `${t.title} — ${t.notes}` : t.title;
+      return [estado, cat, prio, desc, who, formatDMY(t.dueDate)];
+    };
+
+    const rows: string[][] = [
+      ...overdue.map((t) => toRow('VENCIDA', t)),
+      ...today.map((t) => toRow('HOY', t)),
+      ...done.map((t) => toRow('COMPLETADA', t)),
+    ];
+    if (!rows.length) {
+      rows.push(['—', '—', '—', 'Sin actividades registradas para la jornada de hoy', '—', formatDMY(todayIso)]);
+    }
+
+    const txt = buildJornadaClipboardText(todayIso, overdue, today, done, getAsesorAdvisorName(), formatDMY);
+    const doc: ShareDocPayload = {
+      title: 'JORNADA DE HOY',
+      subtitle: `${getAsesorAdvisorName()} · ${formatDMY(todayIso)}`,
+      badge: `${done.length}/${totalWork} (${progressPct}%)`,
+      reportDate: formatDMY(todayIso),
+      filenameBase: `Jornada_Hoy_${todayIso}`,
+      text: txt,
+      userSignature: getUserSignature(),
+      timestamp: formatTimeNow(),
+      kpis: [
+        {label: 'Vencidas', value: String(overdue.length), tone: overdue.length ? 'red' : 'primary'},
+        {label: 'Para hoy', value: String(today.length), tone: 'primary'},
+        {label: 'Completadas', value: String(done.length), tone: 'green'},
+        {label: 'Prioridad alta', value: String(highCount), tone: highCount ? 'amber' : 'cyan'},
+      ],
+      columns: [
+        {label: 'Estado', width: 1.05},
+        {label: 'Categoría', width: 1.05},
+        {label: 'Prio.', width: 0.75},
+        {label: 'Actividad / Notas', width: 2.9},
+        {label: 'Cliente / Vínculo', width: 1.55},
+        {label: 'Fecha', width: 0.95, align: 'right'},
+      ],
+      rows,
+      totalRow: {label: 'Avance de Jornada', value: `${done.length} de ${totalWork} cerradas (${progressPct}%)`},
+      note: 'PDF HD generado desde MD Suite · Módulo Asesor (Jornada de Hoy).',
+    };
+
+    try {
+      toast('Generando PDF HD de Jornada...');
+      const pdf = await generateSharePdfBlob(doc);
+      const file = new File([pdf.blob], pdf.filename, {type: 'application/pdf'});
+      await shareFileWithFallback(file, doc.title, toast);
+    } catch (err: any) {
+      toast(`No se pudo generar el PDF HD: ${err?.message || 'intenta de nuevo'}`, 4000);
+    }
   }
 
   /* ============================================================================
@@ -5317,7 +5506,7 @@ async function copyTxt(){
           ${State.cobExtraSheets.length ? `<div class="chip-scroll">${State.cobExtraSheets.map((s: any, i: number) => `<button class="chip active" data-idx="${i}" onclick="State.cobExtraSheets.splice(Number(this.dataset.idx),1);renderTabContent()">${esc(s.tabName)} ✕</button>`).join('')}</div>` : ''}
           <div class="grid-2" style="margin-bottom:8px">
             <button class="btn btn-pri btn-sm" onclick="openCobMailTableModal(-1)">📊 Tabla p/ Correo</button>
-            <button class="btn btn-green btn-sm" onclick="shareViaSystemMenu(State.cobRes.allWaText,'Documentos por cobrar',State.cobRes.allDoc)">📤 Compartir Listado</button>
+            <button class="btn btn-green btn-sm" onclick="shareCobAllList()">📤 Compartir Listado</button>
           </div>
           <div class="subcard" style="padding:8px 10px;margin-bottom:8px">
             <div class="field-lbl" style="margin-bottom:5px">Ordenar resultado por</div>
@@ -5371,7 +5560,7 @@ async function copyTxt(){
               .join('')}
             <div class="grid-2" style="margin-top:10px">
               <button class="btn btn-sec btn-sm" onclick="openCobMailTableModal(${gi})">📊 Tabla</button>
-              <button class="btn btn-green btn-sm" data-code="${esc(g.code)}" onclick="shareViaSystemMenu(State.cobRes.grouped[${gi}].waText,'Cobranza · '+this.dataset.code,State.cobRes.grouped[${gi}].doc)">📤 Compartir</button>
+              <button class="btn btn-green btn-sm" onclick="shareCobClientGroup(${gi})">📤 Compartir</button>
             </div>
           </div>`;
             })
@@ -6006,13 +6195,33 @@ async function copyTxt(){
       }
     }, 110);
   }
+  function buildCobShareConfirmOpts(docs: any[]): ShareConfirmOpts {
+    const count = Array.isArray(docs) ? docs.length : 0;
+    return {
+      label: `Confirmar envío de cobranza al cliente (${count} doc${count === 1 ? '' : 's'})`,
+      hint: 'Márcalo al enviar para registrar como Enviado en Control de Entregas y respaldar en Nube. Sin marcar, solo comparte sin respaldar.',
+      onConfirm: () => {
+        markAsesorDeliveriesSharedToClient(docs);
+        toast(`✓ ${count} entrega(s) marcadas como enviadas y respaldadas`);
+      },
+    };
+  }
   function shareCobSelected() {
     const selDocs = getSelectedCobDocs(State.receivables);
     if (!selDocs.length) return toast('Selecciona al menos un documento de entrega');
-    markAsesorDeliveriesSharedToClient(selDocs);
     const summary = buildCobGroupedSummary(selDocs);
     const title = summary.groups.length === 1 ? `Cobranza · ${summary.groups[0].code}` : `Cobranza · ${summary.totalDocs} entregas`;
-    shareViaSystemMenu(summary.waText, title, summary.doc);
+    shareViaSystemMenu(summary.waText, title, summary.doc, buildCobShareConfirmOpts(selDocs));
+  }
+  function shareCobClientGroup(gi: number) {
+    const g = State.cobRes?.grouped?.[gi];
+    if (!g) return;
+    shareViaSystemMenu(g.waText, `Cobranza · ${g.code}`, g.doc, buildCobShareConfirmOpts(g.docs || []));
+  }
+  function shareCobAllList() {
+    const res = State.cobRes;
+    if (!res) return;
+    shareViaSystemMenu(res.allWaText, 'Documentos por cobrar', res.allDoc, buildCobShareConfirmOpts(res.allFiltered || []));
   }
   function addCobDays() {
     const a = State.cobStart;
@@ -7796,7 +8005,7 @@ async function copyTxt(){
         </div>
       </div>
       <div class="grid-2" style="margin-bottom:10px">
-        <button type="button" class="btn btn-sec btn-sm" onclick="syncFromDrive(false)">🔄 Actualizar corte (Drive)</button>
+        <button type="button" class="btn btn-sec btn-sm" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
         <button type="button" class="btn btn-pri btn-sm" onclick="copyOverdueFinanceFollowUp()" ${overdueList.length ? '' : 'disabled'}>📋 Copiar seguimiento (+24h)</button>
       </div>
       <div class="chip-scroll" style="margin-bottom:8px">
@@ -7824,8 +8033,11 @@ async function copyTxt(){
     const payMethod = (document.getElementById('outlookPayMethodSel') as HTMLSelectElement)?.value || State.mailLogMeta?.lastPayMethod || 'Transferencia';
     const payMethodNote = (document.getElementById('outlookPayMethodNote') as HTMLInputElement)?.value?.trim() || '';
     const notes = (document.getElementById('outlookDispatchNotes') as HTMLInputElement)?.value?.trim() || '';
-    if (shouldRecord) {
+    const confirmed = !!(document.getElementById('outlookConfirmLogChk') as HTMLInputElement)?.checked;
+    if (shouldRecord && confirmed) {
       recordMailDispatch(mr, payMethod, payMethodNote, notes);
+    } else if (shouldRecord) {
+      toast('Abriendo Outlook sin registrar en respaldo (check sin marcar)', 2800);
     }
     closeModal();
 
@@ -7887,12 +8099,19 @@ async function copyTxt(){
           <input id="outlookPayMethodNote" class="inp" placeholder="Ej. Cheque, Nota de crédito..." />
         </div>
       </div>
+      <label class="subcard" style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;margin-bottom:10px;cursor:pointer;border-color:var(--primary)">
+        <input type="checkbox" id="outlookConfirmLogChk" class="cob-chk" style="margin-top:2px;flex-shrink:0" />
+        <div style="font-size:12px;line-height:1.4">
+          <div style="font-weight:800;color:var(--text)">Confirmar envío real (respaldar y activar alertas)</div>
+          <div style="color:var(--muted)">Márcalo para registrar en el respaldo histórico y activar el conteo de alertas de Finanzas (24h) y Guías (48h). Sin marcar, solo abre Outlook.</div>
+        </div>
+      </label>
       <div style="display:flex;flex-direction:column;gap:8px">
         <button type="button" class="btn btn-purple" onclick="launchOutlookHtmlMode(window._tmpOutlookMr,'office',true)">
           📋 Copiar Tabla HTML y Abrir Outlook
         </button>
         <div style="font-size:11.5px;color:var(--muted);line-height:1.45;margin:0 4px">
-          Se registrará automáticamente en el <b>Concentrado Histórico</b> con el método de pago seleccionado. Pega debajo de <b>"documentos:"</b>; si Outlook móvil no admite pegar tablas HTML, usa <b>Enviar Tabla HD</b>.
+          Pega debajo de <b>"documentos:"</b>; si Outlook móvil no admite pegar tablas HTML, usa <b>Enviar Tabla HD</b>.
         </div>
         ${extraBtns}
       </div>`);
@@ -7903,7 +8122,12 @@ async function copyTxt(){
     const payMethod = (document.getElementById('outlookPayMethodSel') as HTMLSelectElement)?.value || State.mailLogMeta?.lastPayMethod || 'Transferencia';
     const payMethodNote = (document.getElementById('outlookPayMethodNote') as HTMLInputElement)?.value?.trim() || '';
     const notes = (document.getElementById('outlookDispatchNotes') as HTMLInputElement)?.value?.trim() || '';
-    recordMailDispatch(mr, payMethod, payMethodNote, notes);
+    const confirmed = !!(document.getElementById('outlookConfirmLogChk') as HTMLInputElement)?.checked;
+    if (confirmed) {
+      recordMailDispatch(mr, payMethod, payMethodNote, notes);
+    } else {
+      toast('Generando Tabla HD sin registrar en respaldo (check sin marcar)', 2800);
+    }
     closeModal();
     await sendMailTableImageToOutlook(mr);
   }
@@ -8188,7 +8412,7 @@ async function copyTxt(){
         </div>
       </div>
       <div class="grid-2" style="margin-bottom:10px">
-        <button type="button" class="btn btn-sec btn-sm" onclick="syncFromDrive(false)">🔄 Actualizar guías/corte</button>
+        <button type="button" class="btn btn-sec btn-sm" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
         <button type="button" class="btn btn-pri btn-sm" onclick="copyPendingGuidesFollowUp()" ${followableCount ? '' : 'disabled'}>📋 Copiar seguimiento (${followableCount})</button>
       </div>
       <div class="chip-scroll" style="margin-bottom:8px">
@@ -8239,13 +8463,17 @@ async function copyTxt(){
       : !State.envGroups.length
         ? `<div class="empty-box"><div>No se encontraron guías con ese filtro (último semestre).</div>${State.envPeriod !== 'ALL' ? `<button type="button" class="btn btn-sec btn-sm" style="margin-top:8px" onclick="State.envPeriod='ALL';applyEnvFilter()">Buscar en Todas las Fechas (TODO)</button>` : ''}</div>`
         : State.envGroups
-            .map(
-              (g: any, gi: number) => `<div class="card cyan">
+            .map((g: any, gi: number) => {
+              const sentMap = State.meta?.sentGuides || {};
+              const allSent = g.items.length > 0 && g.items.every((it: any) => !!sentMap[String(it.guide || '').trim().toUpperCase()]);
+              const someSent = !allSent && g.items.some((it: any) => !!sentMap[String(it.guide || '').trim().toUpperCase()]);
+              return `<div class="card cyan">
         <div class="chip-scroll">
           ${g.carriers.map((c: string) => `<span class="badge b-info">${esc(c)}</span>`).join('')}
           <span class="badge b-neutral">${esc(g.date)}</span>
           ${g.items.length > 1 ? `<span class="badge b-warn">${g.items.length} guías agrupadas</span>` : ''}
           ${g.totalBoxes > 0 ? `<span class="badge b-ok">${g.totalBoxes} cajas</span>` : ''}
+          ${allSent ? '<span class="badge b-ok">✓ Enviada</span>' : someSent ? '<span class="badge b-info">✓ Envío parcial</span>' : ''}
         </div>
         <div style="font-weight:700;font-size:15px">${esc(g.clientCode)} · ${esc(g.clientName)}</div>
         ${g.items
@@ -8265,10 +8493,10 @@ async function copyTxt(){
           .join('')}
         <div class="grid-2" style="margin-top:10px">
           <button class="btn btn-sec btn-sm" onclick="copyText(State.envGroups[${gi}].waText,'Guía copiada')">📋 Copiar</button>
-          <button class="btn btn-green btn-sm" data-code="${esc(g.clientCode)}" onclick="shareViaSystemMenu(State.envGroups[${gi}].waText,'Guía · '+this.dataset.code,State.envGroups[${gi}].doc)">📤 Compartir</button>
+          <button class="btn btn-green btn-sm" onclick="shareEnvGroup(${gi})">📤 Compartir</button>
         </div>
-      </div>`,
-            )
+      </div>`;
+            })
             .join('');
 
     return `
@@ -8292,6 +8520,16 @@ async function copyTxt(){
         </div>
         <div>${resHtml}</div>
       </div>`;
+  }
+  function shareEnvGroup(gi: number) {
+    const g = State.envGroups?.[gi];
+    if (!g) return;
+    const count = Array.isArray(g.items) ? g.items.length : 1;
+    shareViaSystemMenu(g.waText, `Guía · ${g.clientCode}`, g.doc, {
+      label: `Confirmar envío de guía al cliente (${count} ${count === 1 ? 'guía' : 'guías'})`,
+      hint: 'Márcalo al enviar para marcar la guía como enviada y respaldar en Control de Entregas. Sin marcar, solo comparte sin respaldar.',
+      onConfirm: () => markEnvGuidesSharedToClient(g.items || []),
+    });
   }
   function applyEnvFilter(silent = false) {
     const cMap = new Map<string, string>(State.clients.map((c: any) => [c.code.toUpperCase(), c.name]));
@@ -10121,7 +10359,7 @@ async function copyTxt(){
               ${State.meta.autoSync9amStamp ? ` · Auto 9 a.m.: ${esc(State.meta.autoSync9amStamp)}` : ' · Se sincroniza automáticamente de lunes a viernes a partir de las 9:00 a.m.'}
             </div>
             <button class="btn btn-pri btn-sm" style="width:100%" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>
-              ${isDriveSyncing ? '⏳ Sincronizando desde Drive...' : '☁️ Sincronizar ahora desde Drive'}
+              ${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Nube'}
             </button>
           </div>
           ${(() => {
@@ -11446,6 +11684,10 @@ async function copyTxt(){
     openCobSelectedMailModal,
     sendCobSelectionToMailTab,
     shareCobSelected,
+    shareCobClientGroup,
+    shareCobAllList,
+    shareEnvGroup,
+    exportJornadaPdfHd,
     addCobExtraSheet,
     exportCobConcentradoXlsx,
     openCobMailTableModal,

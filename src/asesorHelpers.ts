@@ -894,6 +894,21 @@ export interface AsesorExcelPayloadRow {
   editedIn: string;
 }
 
+export function getAsesorEffectiveMonth(r: {
+  docDate?: string;
+  paySentAt?: string;
+  status?: string;
+  statusLabel?: string;
+}): string {
+  const isCanceled = r.status === 'CANCELADO' || r.statusLabel === 'Cancelado';
+  const payStr = String(r.paySentAt || '').trim();
+  if (!isCanceled && /^\d{4}-\d{2}/.test(payStr)) {
+    return payStr.slice(0, 7);
+  }
+  const docStr = String(r.docDate || '').trim();
+  return /^\d{4}-\d{2}/.test(docStr) ? docStr.slice(0, 7) : '';
+}
+
 export function buildAsesorExcelWorkbook(
   xlsxLib: any,
   allRows: AsesorExcelPayloadRow[],
@@ -905,7 +920,8 @@ export function buildAsesorExcelWorkbook(
   const [yStr, mStr] = String(selectedMonthKey || '').split('-');
   const selYear = Number(yStr) || new Date().getFullYear();
   const selMonth = Number(mStr) || new Date().getMonth() + 1;
-  const monthRows = allRows.filter((r) => String(r.docDate || '').startsWith(`${selYear}-${String(selMonth).padStart(2, '0')}`));
+  const targetYm = `${selYear}-${String(selMonth).padStart(2, '0')}`;
+  const monthRows = allRows.filter((r) => getAsesorEffectiveMonth(r) === targetYm);
 
   const totCount = monthRows.length;
   const totAmt = monthRows.reduce((s, r) => s + Number(r.amount || 0), 0);
@@ -924,7 +940,7 @@ export function buildAsesorExcelWorkbook(
     [],
     ['MES:', selMonth, 'AÑO:', selYear, 'PERIODO:', `${ASESOR_MONTH_NAMES[selMonth - 1] || selMonth} ${selYear}`],
     [],
-    ['1. RESUMEN EJECUTIVO DEL MES'],
+    ['1. RESUMEN EJECUTIVO DEL MES (PAGADAS POR MES DE PAGO)'],
     ['Indicador', 'Entregas', 'Monto ($ MXN)', '% del Total'],
     ['Total Entregas del Mes', totCount, totAmt, '100.0%'],
     ['Pagado', countByLabel('Pagado').count, countByLabel('Pagado').amount, pct(countByLabel('Pagado').amount)],
@@ -941,11 +957,11 @@ export function buildAsesorExcelWorkbook(
       return [lbl, d.count, d.amount, pct(d.amount)];
     }),
     [],
-    [`3. EVOLUCIÓN MENSUAL ${selYear} (NETO SIN CANCELADOS)`],
+    [`3. EVOLUCIÓN MENSUAL ${selYear} (NETO SIN CANCELADOS · MES DE PAGO)`],
     ['Mes', 'Entregas', 'Monto Neto ($ MXN)'],
     ...ASESOR_MONTH_NAMES.map((mn, i) => {
       const prefix = `${selYear}-${String(i + 1).padStart(2, '0')}`;
-      const sub = allRows.filter((r) => String(r.docDate || '').startsWith(prefix) && r.statusLabel !== 'Cancelado');
+      const sub = allRows.filter((r) => getAsesorEffectiveMonth(r) === prefix && r.statusLabel !== 'Cancelado');
       return [mn, sub.length, sub.reduce((s, r) => s + Number(r.amount || 0), 0)];
     }),
   ];
