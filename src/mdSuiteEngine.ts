@@ -122,6 +122,7 @@ export function initMdSuite() {
     RECEIVABLES: 'md5_receivables',
     SHIPMENTS: 'md5_shipments',
     SALES: 'md5_sales',
+    SALES_AGENTS: 'md5_sales_agents',
     DESGLOSE: 'md5_sales_desglose',
     FINANZAS: 'md5_finanzas_corte',
     META: 'md5_metadata',
@@ -318,6 +319,9 @@ export function initMdSuite() {
     venType: 'ALL',
     venAmt: 'ALL',
     venOp: 'LT',
+    salesAgents: [] as any[],
+    venAgentsSort: 'FACT',
+    venAgentsQ: '',
     venCustomVal: '',
     venExpanded: new Set(),
     dgCli: 'ALL',
@@ -373,6 +377,7 @@ export function initMdSuite() {
     return Number.isFinite(n) ? n : 0;
   };
   const pctInt = (r: number, o: number) => (o > 0 ? Math.round((r / o) * 100) : 0);
+  const pctDec = (r: number, o: number) => (o > 0 ? ((r / o) * 100).toFixed(1) : '0.0');
   const todayISO = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1110,7 +1115,7 @@ export function initMdSuite() {
       if (typeof ws.envDate === 'string' && ws.envDate) State.envDate = ws.envDate;
       if (typeof ws.envMonth === 'string' && ws.envMonth) State.envMonth = ws.envMonth;
       if (typeof ws.envSearch === 'string') State.envSearch = ws.envSearch;
-      if (['MAIN', 'DESGLOSE'].includes(ws.venSub)) State.venSub = ws.venSub;
+      if (['MAIN', 'DESGLOSE', 'AGENTES'].includes(ws.venSub)) State.venSub = ws.venSub;
       if (typeof ws.venQ === 'string') State.venQ = ws.venQ;
       if (typeof ws.venType === 'string') State.venType = ws.venType;
       if (typeof ws.venAmt === 'string') State.venAmt = ws.venAmt;
@@ -1196,6 +1201,7 @@ export function initMdSuite() {
     State.receivables = hasStaleDefault63 || !readJ(LS_KEYS.RECEIVABLES, null) ? [...SAMPLE_RECEIVABLES] : readJ(LS_KEYS.RECEIVABLES, null);
     State.shipments = hasStaleDefault63 || !readJ(LS_KEYS.SHIPMENTS, null) ? [...SAMPLE_SHIPMENTS] : readJ(LS_KEYS.SHIPMENTS, null);
     State.sales = hasStaleDefault63 || !readJ(LS_KEYS.SALES, null) ? [...SAMPLE_SALES] : readJ(LS_KEYS.SALES, null);
+    State.salesAgents = Array.isArray(readJ(LS_KEYS.SALES_AGENTS, [])) ? readJ(LS_KEYS.SALES_AGENTS, []) : [];
     State.desglose =
       hasStaleDefault63 || !readJ(LS_KEYS.DESGLOSE, null)
         ? buildDesgloseFallback(State.sales, State.clients)
@@ -8967,6 +8973,8 @@ async function copyTxt(){
     (window as any)._venGroupsCache = groups;
     const totObj = groups.reduce((s, g) => s + g.oTot, 0);
     const totFac = groups.reduce((s, g) => s + g.rTot, 0);
+    const advisorTotFac = (State.sales || []).reduce((s: number, r: any) => s + (Number(r.rTot) || 0), 0) || totFac;
+    const advisorTotObj = (State.sales || []).reduce((s: number, r: any) => s + (Number(r.oTot) || 0), 0) || totObj;
     const pct = pctInt(totFac, totObj);
     const faltaTot = Math.max(0, totObj - totFac);
 
@@ -9160,6 +9168,7 @@ async function copyTxt(){
             <div style="text-align:right"><div class="head-font" style="font-weight:800;font-size:20px;color:var(--primary);line-height:1">${gp}%</div><div style="font-size:11.5px;font-weight:700;color:${falta > 0 ? 'var(--red-text)' : 'var(--green-text)'}">${falta > 0 ? `Falta ${faltaPct}%` : 'Meta cumplida'}</div></div>
           </div>
           <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-top:6px"><span>Fact: <b>${money(g.rTot)}</b></span><span>Obj: <b>${money(g.oTot)}</b></span></div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:3px">📊 <b>${pctDec(g.rTot, advisorTotFac)}%</b> del Fact. global · <b>${pctDec(g.rTot, advisorTotObj)}%</b> del Obj. mes</div>
           <div class="progress-track" style="margin:6px 0 4px 0"><div class="progress-fill" style="width:${Math.min(100, gp)}%;background:${col}"></div></div>
           <div style="font-size:12px;font-weight:700;color:${falta > 0 ? 'var(--red-text)' : 'var(--green-text)'};margin-bottom:9px">${
             falta > 0 ? `Falta para objetivo: ${money(falta)} (${faltaPct}%)` : `Objetivo cumplido${g.oTot > 0 && g.rTot > g.oTot ? ` (+${money(g.rTot - g.oTot)})` : ''}`
@@ -9238,14 +9247,164 @@ async function copyTxt(){
     shareViaSystemMenu((window as any)._dgWa || '', 'Reporte de Avance de Ventas · Desglose BGP / BGO', (window as any)._dgDoc);
   }
 
+  function renderVentasAgentsHtml(): string {
+    const repDate = getVentasReportDate();
+    const rawAgents: any[] = Array.isArray(State.salesAgents) ? State.salesAgents : [];
+    if (!rawAgents.length) {
+      return `
+        <div class="card">
+          <div class="empty-box" style="padding:22px">
+            <b>Sin comparativo de agentes cargado aún</b>
+            <div style="font-size:12px;margin:6px 0 12px 0;color:var(--muted)">Sincroniza o sube el reporte <b>Avance Diario (.xlsx)</b> para ver el facturado, objetivo y avance de todos los agentes de venta.</div>
+            <button type="button" class="btn btn-sync btn-sm" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Sincronizar'}</button>
+          </div>
+        </div>`;
+    }
+
+    const myAdvisorNorm = norm(getAsesorAdvisorName());
+    const myTokens = myAdvisorNorm.split(/\s+/).filter((t) => t.length >= 3);
+    const isMyAgent = (agentName: string) => {
+      const an = norm(agentName);
+      if (!an || !myAdvisorNorm) return false;
+      if (an === myAdvisorNorm || an.includes(myAdvisorNorm) || myAdvisorNorm.includes(an)) return true;
+      return myTokens.length >= 2 && myTokens.every((t) => an.includes(t));
+    };
+
+    const totAllFac = rawAgents.reduce((s, a) => s + (Number(a.rTot) || 0), 0);
+    const totAllObj = rawAgents.reduce((s, a) => s + (Number(a.oTot) || 0), 0);
+    const totAllPct = pctInt(totAllFac, totAllObj);
+
+    const sortMode = State.venAgentsSort || 'FACT';
+    const q = norm(State.venAgentsQ || '');
+    const rankedAll = [...rawAgents].sort((a, b) => (Number(b.rTot) || 0) - (Number(a.rTot) || 0));
+    const myRankIdx = rankedAll.findIndex((a) => isMyAgent(a.agent));
+
+    const sorted = [...rawAgents]
+      .filter((a) => !q || norm(a.agent).includes(q))
+      .sort((a, b) => {
+        if (sortMode === 'PCT') return (Number(b.pct) || 0) - (Number(a.pct) || 0) || (Number(b.rTot) || 0) - (Number(a.rTot) || 0);
+        if (sortMode === 'OBJ') return (Number(b.oTot) || 0) - (Number(a.oTot) || 0);
+        if (sortMode === 'NAME') return String(a.agent || '').localeCompare(String(b.agent || ''), 'es', {sensitivity: 'base'});
+        return (Number(b.rTot) || 0) - (Number(a.rTot) || 0);
+      });
+
+    const agWa = [
+      `*Comparativo de Agentes de Venta · ${repDate}*`,
+      `Total Global (${rawAgents.length} agentes): *${money(totAllFac)}* / Obj: ${money(totAllObj)} (*${totAllPct}%*)`,
+      '',
+      ...sorted.map((a, i) => `${i + 1}. *${a.agent}*: ${money(a.rTot)} / ${money(a.oTot)} (*${a.pct}%* · ${pctDec(a.rTot, totAllFac)}% global)`),
+    ].join('\n');
+    (window as any)._venAgentsWa = agWa;
+    (window as any)._venAgentsDoc = {
+      title: 'Comparativo de Agentes de Venta',
+      subtitle: `${rawAgents.length} agentes · Avance Diario`,
+      badge: `${totAllPct}% GLOBAL`,
+      reportDate: repDate,
+      filenameBase: buildDocFilename('AVA', 'AGENTES', repDate),
+      text: agWa,
+      kpis: [
+        {label: 'Facturado Global', value: money(totAllFac), tone: 'primary'},
+        {label: 'Objetivo Global', value: money(totAllObj), tone: 'cyan'},
+        {label: 'Avance Global', value: `${totAllPct}%`, tone: totAllPct >= 80 ? 'green' : 'amber'},
+        {label: 'Agentes', value: String(rawAgents.length), tone: 'purple'},
+      ],
+      columns: [
+        {header: '#', align: 'center', widthWeight: 6},
+        {header: 'Agente', align: 'left', widthWeight: 32},
+        {header: 'Facturado', align: 'right', widthWeight: 17},
+        {header: 'Objetivo', align: 'right', widthWeight: 17},
+        {header: 'Avance', align: 'right', widthWeight: 12},
+        {header: '% Global', align: 'right', widthWeight: 16},
+      ],
+      rows: sorted.map((a, i) => [
+        String(i + 1),
+        a.agent,
+        money(a.rTot),
+        money(a.oTot),
+        `${a.pct}%`,
+        `${pctDec(a.rTot, totAllFac)}%`,
+      ]),
+      totalRow: {label: `Total Equipo (${rawAgents.length} agentes)`, value: money(totAllFac)},
+    } satisfies ShareDocPayload;
+
+    return `
+      <div class="kpi-row">
+        <div class="kpi-box kpi-blue"><div class="kpi-val">${money(totAllFac)}</div><div class="kpi-lbl">FACT. EQUIPO (${rawAgents.length})</div></div>
+        <div class="kpi-box kpi-cyan"><div class="kpi-val">${money(totAllObj)}</div><div class="kpi-lbl">OBJETIVO EQUIPO</div></div>
+        <div class="kpi-box kpi-green">
+          <div class="kpi-val">${totAllPct}%</div>
+          <div class="kpi-lbl">${myRankIdx >= 0 ? `AVANCE · TÚ #${myRankIdx + 1}` : 'AVANCE EQUIPO'}</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-gap" style="margin-bottom:8px">
+          <input class="inp" type="search" placeholder="Buscar agente..." value="${esc(State.venAgentsQ || '')}" oninput="State.venAgentsQ=this.value;renderTabContent()" />
+          <select class="sel" style="max-width:155px" onchange="State.venAgentsSort=this.value;renderTabContent()">
+            <option value="FACT" ${sortMode === 'FACT' ? 'selected' : ''}>Por Facturado</option>
+            <option value="PCT" ${sortMode === 'PCT' ? 'selected' : ''}>Por % Avance</option>
+            <option value="OBJ" ${sortMode === 'OBJ' ? 'selected' : ''}>Por Objetivo</option>
+            <option value="NAME" ${sortMode === 'NAME' ? 'selected' : ''}>Alfabético</option>
+          </select>
+        </div>
+        <button type="button" class="btn btn-green btn-sm" style="width:100%" onclick="shareVentasAgentsSummary()">📤 Compartir Comparativo</button>
+      </div>
+
+      <div class="card-grid-2">
+        ${sorted
+          .map((a, idx) => {
+            const mine = isMyAgent(a.agent);
+            const ap = Number(a.pct) || pctInt(a.rTot, a.oTot);
+            const falta = Math.max(0, (Number(a.oTot) || 0) - (Number(a.rTot) || 0));
+            const col = ap >= 80 ? 'var(--green)' : ap >= 40 ? 'var(--cyan)' : 'var(--amber)';
+            const cardCls = mine ? 'green' : ap >= 80 ? 'cyan' : '';
+            const shareGlobal = pctDec(Number(a.rTot) || 0, totAllFac);
+            return `<div class="card ${cardCls}" style="${mine ? 'box-shadow:0 0 0 2px rgba(22,163,74,.28)' : ''}">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                <div style="min-width:0">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span class="asesor-seq-pill">#${idx + 1}</span>
+                    <b style="font-size:14px">${esc(a.agent)}</b>
+                    ${mine ? '<span class="badge b-ok">Tú</span>' : ''}
+                  </div>
+                  <div style="font-size:11.5px;color:var(--muted);margin-top:3px">${a.clients || 0} clientes · ${a.branches || 0} suc. · <b>${shareGlobal}%</b> del equipo</div>
+                </div>
+                <div style="text-align:right;flex-shrink:0">
+                  <div class="head-font" style="font-weight:800;font-size:20px;color:var(--primary);line-height:1">${ap}%</div>
+                  <div style="font-size:11px;font-weight:700;color:${falta > 0 ? 'var(--red-text)' : 'var(--green-text)'}">${falta > 0 ? `Falta ${money(falta)}` : 'Meta cumplida'}</div>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-top:6px">
+                <span>Fact: <b>${money(a.rTot)}</b></span>
+                <span>Obj: <b>${money(a.oTot)}</b></span>
+              </div>
+              <div class="progress-track" style="margin:6px 0 0 0"><div class="progress-fill" style="width:${Math.min(100, ap)}%;background:${col}"></div></div>
+            </div>`;
+          })
+          .join('')}
+      </div>`;
+  }
+
+  function shareVentasAgentsSummary() {
+    if (!(window as any)._venAgentsDoc) renderVentasAgentsHtml();
+    if (!(window as any)._venAgentsDoc) return toast('Sin datos de agentes');
+    shareViaSystemMenu((window as any)._venAgentsWa || '', 'Comparativo de Agentes de Venta', (window as any)._venAgentsDoc);
+  }
+
   function renderVentas() {
     const repDate = getVentasReportDate();
+    const agCount = Array.isArray(State.salesAgents) ? State.salesAgents.length : 0;
     const top = `
       <div class="legend-banner mod-banner-ventas"><div class="mod-banner-left">${modIconTile('ventas')}<div><b>Reporte de Avance de Ventas:</b> <span style="color:var(--muted)">${esc(State.meta.venMeta || '')}</span></div></div><span class="badge b-info">Fecha: ${esc(repDate)}</span></div>
       <div class="seg-tabs">
-        <button class="seg-tab ${State.venSub === 'MAIN' ? 'active' : ''}" onclick="State.venSub='MAIN';renderTabContent()">Avance y Reportes</button>
-        <button class="seg-tab ${State.venSub === 'DESGLOSE' ? 'active' : ''}" onclick="State.venSub='DESGLOSE';renderTabContent()">Desglose BGP / BGO</button>
+        <button class="seg-tab ${State.venSub === 'MAIN' ? 'active' : ''}" onclick="State.venSub='MAIN';renderTabContent()">Avance</button>
+        <button class="seg-tab ${State.venSub === 'DESGLOSE' ? 'active' : ''}" onclick="State.venSub='DESGLOSE';renderTabContent()">Desglose BGP/BGO</button>
+        <button class="seg-tab ${State.venSub === 'AGENTES' ? 'active' : ''}" onclick="State.venSub='AGENTES';renderTabContent()">👥 Agentes${agCount ? ` (${agCount})` : ''}</button>
       </div>`;
+
+    if (State.venSub === 'AGENTES') {
+      return top + renderVentasAgentsHtml();
+    }
 
     if (State.venSub === 'MAIN') {
       const amtOpts = [
@@ -9814,6 +9973,7 @@ async function copyTxt(){
       };
     });
     const totalPort = metrics.reduce((s: number, m: any) => s + m.facturado, 0);
+    const totalObjPort = metrics.reduce((s: number, m: any) => s + m.objetivo, 0);
     const types = ['ALL', ...Array.from(new Set<string>(metrics.map((m: any) => m.client.clientType || 'SIN CLASIFICAR'))).sort()];
     if (State.cliType !== 'ALL' && !types.includes(State.cliType)) State.cliType = 'ALL';
     const states = ['ALL', ...Array.from(new Set<string>(metrics.map((m: any) => m.client.state || 'SIN ESTADO'))).sort()];
@@ -9827,7 +9987,7 @@ async function copyTxt(){
         .sort((a: any, b: any) => b.facturado - a.facturado);
 
     const fFact = disp.reduce((s, m) => s + m.facturado, 0);
-    const sha = disp.slice(0, 40).map((m, i) => `${i + 1}. *${m.client.code} - ${m.client.name}* · ${money(m.facturado)}`).join('\n');
+    const sha = disp.slice(0, 40).map((m, i) => `${i + 1}. *${m.client.code} - ${m.client.name}* · ${money(m.facturado)} (${pctDec(m.facturado, totalPort)}% Fact. · ${pctDec(m.facturado, totalObjPort)}% Obj.)`).join('\n');
     const cliText = `*Análisis de Cartera · Refacciones MD*\nClientes: ${disp.length} · Total: ${money(fFact)}\n\n` + sha;
     (window as any)._cliShare = cliText;
     const cliFilterLabel =
@@ -9854,15 +10014,17 @@ async function copyTxt(){
       kpis: [
         {label: 'Clientes', value: String(disp.length), tone: 'primary'},
         {label: 'Facturado', value: money(fFact), tone: 'green'},
-        {label: 'Participación', value: `${pctInt(fFact, totalPort)}%`, tone: 'cyan'},
+        {label: '% Fact. Global', value: `${pctDec(fFact, totalPort)}%`, tone: 'cyan'},
+        {label: '% Obj. Mes', value: `${pctDec(fFact, totalObjPort)}%`, tone: 'amber'},
       ],
       columns: [
         {header: '#', align: 'center', widthWeight: 6},
-        {header: 'Código', align: 'left', widthWeight: 13, mono: true},
-        {header: 'Cliente', align: 'left', widthWeight: 32},
-        {header: 'Tipo / Estado', align: 'left', widthWeight: 22},
-        {header: 'Facturado', align: 'right', widthWeight: 17},
-        {header: '% Cart.', align: 'right', widthWeight: 10},
+        {header: 'Código', align: 'left', widthWeight: 12, mono: true},
+        {header: 'Cliente', align: 'left', widthWeight: 30},
+        {header: 'Tipo / Estado', align: 'left', widthWeight: 18},
+        {header: 'Facturado', align: 'right', widthWeight: 14},
+        {header: '% Fact.', align: 'right', widthWeight: 10},
+        {header: '% Obj.', align: 'right', widthWeight: 10},
       ],
       rows: disp.map((m, i) => [
         String(i + 1),
@@ -9870,7 +10032,8 @@ async function copyTxt(){
         m.client.name,
         `${m.client.clientType} · ${m.client.state}`,
         money(m.facturado),
-        `${pctInt(m.facturado, totalPort)}%`,
+        `${pctDec(m.facturado, totalPort)}%`,
+        `${pctDec(m.facturado, totalObjPort)}%`,
       ]),
       totalRow: {label: `Total Cartera Filtrada (${disp.length} clientes)`, value: money(fFact)},
       excelSheets: [
@@ -9879,7 +10042,7 @@ async function copyTxt(){
           rows: [
             ['Análisis de Cartera de Clientes · Refacciones MD', `Filtro: ${cliFilterLabel}`, cliReportStamp],
             [],
-            ['#', 'Código', 'Cliente', 'Tipo', 'Estado', 'Municipio', 'Sucursales', 'Facturado', 'Objetivo', 'Falta $', 'Avance %', '% Cartera', 'Origen'],
+            ['#', 'Código', 'Cliente', 'Tipo', 'Estado', 'Municipio', 'Sucursales', 'Facturado', 'Objetivo', 'Falta $', 'Avance %', '% Fact. Global', '% Obj. Mes', 'Origen'],
             ...disp.map((m, i) => [
               i + 1,
               m.client.code,
@@ -9892,10 +10055,11 @@ async function copyTxt(){
               m.objetivo,
               m.falta,
               `${m.pct}%`,
-              `${pctInt(m.facturado, totalPort)}%`,
+              `${pctDec(m.facturado, totalPort)}%`,
+              `${pctDec(m.facturado, totalObjPort)}%`,
               m.hasSales ? 'Ventas Cargadas' : 'Prom. Base',
             ]),
-            ['', 'TOTAL', `${disp.length} clientes`, '', '', '', '', fFact, dispTotObj, Math.max(0, dispTotObj - fFact), `${pctInt(fFact, dispTotObj)}%`, `${pctInt(fFact, totalPort)}%`, ''],
+            ['', 'TOTAL', `${disp.length} clientes`, '', '', '', '', fFact, dispTotObj, Math.max(0, dispTotObj - fFact), `${pctInt(fFact, dispTotObj)}%`, `${pctDec(fFact, totalPort)}%`, `${pctDec(fFact, totalObjPort)}%`, ''],
           ],
         },
       ],
@@ -9908,7 +10072,7 @@ async function copyTxt(){
       </div>`;
 
     if (State.cliSub === 'VISTA360') {
-      return cliBanner + renderCliente360(sMap, totalPort);
+      return cliBanner + renderCliente360(sMap, totalPort, totalObjPort);
     }
 
     return `
@@ -9947,7 +10111,7 @@ async function copyTxt(){
         <div class="kpi-row">
           <div class="kpi-box"><div class="kpi-val">${disp.length}</div><div class="kpi-lbl">Clientes</div></div>
           <div class="kpi-box" style="border-top-color:var(--green)"><div class="kpi-val" style="color:var(--green-text)">${money(fFact)}</div><div class="kpi-lbl">Facturado</div></div>
-          <div class="kpi-box" style="border-top-color:var(--cyan)"><div class="kpi-val" style="color:var(--primary)">${pctInt(fFact, totalPort)}%</div><div class="kpi-lbl">Participación</div></div>
+          <div class="kpi-box" style="border-top-color:var(--cyan)"><div class="kpi-val" style="color:var(--primary)">${pctDec(fFact, totalPort)}%</div><div class="kpi-lbl">% Fact. · ${pctDec(fFact, totalObjPort)}% Obj.</div></div>
         </div>
         <button class="btn btn-green btn-sm" style="width:100%;margin-bottom:10px" onclick="shareViaSystemMenu(window._cliShare,'Análisis de Cartera',window._cliShareDoc)">📤 Compartir Análisis</button>
         <div class="card-grid-3">
@@ -9955,7 +10119,13 @@ async function copyTxt(){
           .map(
             (m, i) => `<div class="card cli-card-link ${m.facturado > 50000 ? 'green' : m.facturado >= 5000 ? 'cyan' : 'amber'}" data-code="${esc(m.client.code)}" onclick="openClient360(this.dataset.code)" title="Abrir Vista 360°">
           <div style="display:flex;justify-content:space-between;gap:8px">
-            <div style="min-width:0"><b class="mono" style="color:var(--primary)">#${i + 1} · ${esc(m.client.code)}</b> <span class="badge b-info">${pctInt(m.facturado, totalPort)}% cartera</span> <span class="badge b-neutral">${m.branches} suc.</span><div style="font-weight:700;margin-top:3px">${esc(m.client.name)}</div><div style="font-size:12px;color:var(--muted)">${esc(m.client.clientType)} · ${esc(m.client.state)}${m.client.municipality && m.client.municipality !== 'SIN MUNICIPIO' ? ` (${esc(m.client.municipality)})` : ''}</div><div style="font-size:11px;color:var(--primary);font-weight:700;margin-top:5px">🎯 Ver Vista 360° →</div></div>
+            <div style="min-width:0">
+              <b class="mono" style="color:var(--primary)">#${i + 1} · ${esc(m.client.code)}</b> <span class="badge b-neutral">${m.branches} suc.</span>
+              <div style="font-weight:700;margin-top:3px">${esc(m.client.name)}</div>
+              <div style="font-size:12px;color:var(--muted)">${esc(m.client.clientType)} · ${esc(m.client.state)}${m.client.municipality && m.client.municipality !== 'SIN MUNICIPIO' ? ` (${esc(m.client.municipality)})` : ''}</div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:3px">📊 <b>${pctDec(m.facturado, totalPort)}%</b> Fact. global · <b>${pctDec(m.facturado, totalObjPort)}%</b> Obj. mes</div>
+              <div style="font-size:11px;color:var(--primary);font-weight:700;margin-top:4px">🎯 Ver Vista 360° →</div>
+            </div>
             <div style="text-align:right;flex-shrink:0"><div style="font-size:10px;font-weight:700;color:var(--muted)">${m.hasSales ? 'FACTURADO' : 'PROM. BASE'}</div><div class="head-font" style="font-weight:800;font-size:18px;color:var(--primary)">${money(m.facturado)}</div></div>
           </div>
         </div>`,
@@ -10070,7 +10240,7 @@ async function copyTxt(){
     scheduleWorkspaceSave(80);
   }
 
-  function renderCliente360(sMap: Map<string, any[]>, totalPort: number): string {
+  function renderCliente360(sMap: Map<string, any[]>, totalPort: number, totalObjPort = 0): string {
     const sortedClients = getSortedClients();
     const recentCodes: string[] = (Array.isArray(State.cli360Recent) ? State.cli360Recent : []).filter((code: string) =>
       sortedClients.some((c: any) => c.code === code),
@@ -10142,7 +10312,8 @@ async function copyTxt(){
     const venFalta = Math.max(0, objetivo - facturado);
     const venFaltaPct = objetivo > 0 ? Math.max(0, 100 - venPct) : 0;
     const venCol = venPct >= 80 ? 'var(--green)' : venPct >= 40 ? 'var(--cyan)' : 'var(--amber)';
-    const partPct = pctInt(facturado, totalPort);
+    const partPct = pctDec(facturado, totalPort);
+    const objPartPct = pctDec(facturado, totalObjPort);
 
     // 2. COBRANZA + MAIL LOG
     const cobDocs = (State.receivables || [])
@@ -10472,7 +10643,8 @@ async function copyTxt(){
         <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px">
             <span class="badge b-info mono">${esc(code)}</span>
-            <span class="badge b-ok">${partPct}% cartera</span>
+            <span class="badge b-ok">${partPct}% Fact. global</span>
+            <span class="badge b-warn">${objPartPct}% Obj. mes</span>
             <span class="badge b-neutral">${Number(selClient.branchCount) || salesRows.length || 1} suc.</span>
           </div>
           <div class="asesor-hero-title">${esc(selClient.name)}</div>
@@ -10791,7 +10963,8 @@ async function copyTxt(){
     State.meta.autoSync9amStamp = '';
     State.meta.autoSync9amCount = 0;
     State.meta.autoSync9amPendingNotice = false;
-    [LS_KEYS.INVENTORY, LS_KEYS.RECEIVABLES, LS_KEYS.SHIPMENTS, LS_KEYS.SALES, LS_KEYS.DESGLOSE, LS_KEYS.FINANZAS].forEach((k) => saveKey(k, []));
+    State.salesAgents = [];
+    [LS_KEYS.INVENTORY, LS_KEYS.RECEIVABLES, LS_KEYS.SHIPMENTS, LS_KEYS.SALES, LS_KEYS.SALES_AGENTS, LS_KEYS.DESGLOSE, LS_KEYS.FINANZAS].forEach((k) => saveKey(k, []));
     try {
       localStorage.removeItem(LS_KEYS.DRIVE_MODS);
     } catch {}
@@ -10889,7 +11062,7 @@ async function copyTxt(){
             const guide = pickField(r, ['Guía', 'Guia', 'GUIA']);
             const recipient = pickField(r, ['Destinatario', 'DESTINATARIO']);
             const destReason = pickField(r, ['Razón social destino', 'Razon social destino', 'RAZON SOCIAL DESTINO', 'Razón Social Destino']);
-            if (cMap.has(cli) && guide) {
+            if (guide) {
               const ref2 = pickField(r, ['Referencia 2', 'REFERENCIA 2']);
               const ext = extractExtraCols(r, extraCols);
               const item: any = {
@@ -10898,7 +11071,7 @@ async function copyTxt(){
                 tracking: guide,
                 shipDate: excelDateToISO(r['F. Documentación'] || r['F. Documentacion']),
                 clientCode: cli,
-                clientName: cMap.get(cli),
+                clientName: cMap.get(cli) || recipient || destReason || cli || 'Externo',
                 deliveryRef: ref2,
                 reference: `${r['Referencia 1'] || ''} ${ref2}`.trim(),
                 status: String(r['Estatus'] || 'PENDIENTE'),
@@ -10938,14 +11111,14 @@ async function copyTxt(){
             const recipient = String(is26 ? r[9] : r[4] || '').trim();
             const destReason = destReasonCol >= 0 ? String(r[destReasonCol] || '').trim() : '';
             const delivRef = is26 ? String(r[estRefCol] || r[4] || '').trim() : String(r[5] || '').trim();
-            if (cMap.has(cli) && guide) {
+            if (guide && (cli || delivRef)) {
               rows.push({
                 carrier: 'ESTAFETA',
                 guide,
                 tracking: is26 ? String(r[3] || guide) : guide,
                 shipDate: excelDateToISO(is26 ? r[31] : r[3]),
                 clientCode: cli,
-                clientName: cMap.get(cli),
+                clientName: cMap.get(cli) || recipient || destReason || cli || 'Externo',
                 deliveryRef: delivRef,
                 reference: delivRef,
                 status: 'DOCUMENTADO',
@@ -10963,7 +11136,7 @@ async function copyTxt(){
             const recipient = pickField(r, ['Cliente destino', 'Destinatario', 'DESTINATARIO']);
             const destReason = pickField(r, ['Razón social destino', 'Razon social destino', 'RAZON SOCIAL DESTINO', 'Razón Social Destino']);
             const peRef = pickField(r, ['Referencia', 'REFERENCIA']);
-            if (cMap.has(cli) && guide) {
+            if (guide && (cli || peRef)) {
               const ext = extractExtraCols(r, extraCols);
               const item: any = {
                 carrier: 'PAQUETE EXPRESS',
@@ -10971,7 +11144,7 @@ async function copyTxt(){
                 tracking: String(r['Rastreo'] || guide),
                 shipDate: excelDateToISO(r['Fecha emisión'] || r['Fecha emision']),
                 clientCode: cli,
-                clientName: cMap.get(cli),
+                clientName: cMap.get(cli) || recipient || destReason || cli || 'Externo',
                 deliveryRef: peRef,
                 reference: peRef,
                 status: String(r['Entregada'] || 'EN RUTA'),
@@ -10991,7 +11164,7 @@ async function copyTxt(){
         saveKey(LS_KEYS.SHIPMENTS, rows);
         saveKey(LS_KEYS.META, State.meta);
         reconcileAsesorLedger(true);
-        if (!opts?.quiet) toast(`Cargadas ${rows.length} guías de tus clientes`);
+        if (!opts?.quiet) toast(`Cargadas ${rows.length} guías (base completa)`);
       } else if (target === 'ven') {
         const depName = wb.SheetNames.find((n: string) => norm(n).includes('dep')) || wb.SheetNames[0];
         const matrix = xlsxLib.utils.sheet_to_json(wb.Sheets[depName], {header: 1, defval: ''});
@@ -11000,6 +11173,11 @@ async function copyTxt(){
         const hdr = matrix[hIdx] || [];
         let totIdx = hdr.findIndex((c: any) => String(c).trim().toUpperCase() === 'TOTAL FACT');
         if (totIdx === -1) totIdx = 23;
+        let advIdx = hdr.findIndex((c: any) => {
+          const h = norm(c);
+          return h === 'asesor' || h.includes('asesor') || h.includes('vendedor') || h.includes('agente') || h.includes('ejecutivo');
+        });
+        if (advIdx === -1) advIdx = 5;
         let catIdx = hdr.findIndex((c: any) => ['categoria', 'categoria cliente', 'categoria de cliente', 'tipo cliente', 'tipo de cliente'].includes(norm(c)));
         if (catIdx === -1) {
           catIdx = hdr.findIndex((c: any) => {
@@ -11009,11 +11187,28 @@ async function copyTxt(){
         }
         const cliObjMap = new Map<string, any>(State.clients.map((c: any) => [String(c.code || '').toUpperCase(), c]));
         const cliCategoryMap = new Map<string, string>();
+        const agentsMap = new Map<string, {agent: string; clientsSet: Set<string>; branches: number; oTot: number; rTot: number}>();
         const rows: any[] = [];
         for (let i = hIdx + 1; i < matrix.length; i++) {
           const r = matrix[i];
           const cli = String(r[0] || '').trim().toUpperCase();
-          if (!cli || !cMap.has(cli)) continue;
+          if (!cli || /^TOTAL\b/i.test(cli)) continue;
+          const rowOTot = numVal(r[13]);
+          const rowRTot = numVal(r[totIdx]);
+          const rawAgent = String(r[advIdx] || '').trim().replace(/\s+/g, ' ');
+          if (rawAgent && !/^TOTAL\b/i.test(rawAgent) && (rowOTot > 0 || rowRTot > 0)) {
+            const aKey = norm(rawAgent);
+            let ag = agentsMap.get(aKey);
+            if (!ag) {
+              ag = {agent: rawAgent, clientsSet: new Set<string>(), branches: 0, oTot: 0, rTot: 0};
+              agentsMap.set(aKey, ag);
+            }
+            ag.clientsSet.add(cli);
+            ag.branches++;
+            ag.oTot += rowOTot;
+            ag.rTot += rowRTot;
+          }
+          if (!cMap.has(cli)) continue;
           const rawCat = catIdx >= 0 ? String(r[catIdx] || '').trim().replace(/\s+/g, ' ').toUpperCase() : '';
           if (rawCat && rawCat !== '-' && !cliCategoryMap.has(cli)) {
             cliCategoryMap.set(cli, rawCat);
@@ -11027,18 +11222,29 @@ async function copyTxt(){
             oMan: numVal(r[10]),
             oDes: numVal(r[11]),
             oLub: numVal(r[12]),
-            oTot: numVal(r[13]),
+            oTot: rowOTot,
             rRef: numVal(r[15]),
             rMan: numVal(r[17]),
             rDes: numVal(r[19]),
             rLub: numVal(r[21]),
-            rTot: numVal(r[totIdx]),
+            rTot: rowRTot,
             pIng: numVal(r[25]),
             pPrep: numVal(r[26]),
             pNoPag: numVal(r[27]),
             extraCols: {},
           });
         }
+        const salesAgents = Array.from(agentsMap.values())
+          .map((a) => ({
+            agent: a.agent,
+            clients: a.clientsSet.size,
+            branches: a.branches,
+            oTot: a.oTot,
+            rTot: a.rTot,
+            pct: pctInt(a.rTot, a.oTot),
+            falta: Math.max(0, a.oTot - a.rTot),
+          }))
+          .sort((a, b) => b.rTot - a.rTot || b.oTot - a.oTot);
         let clientsCatUpdated = false;
         if (cliCategoryMap.size) {
           State.clients.forEach((c: any) => {
@@ -11054,15 +11260,17 @@ async function copyTxt(){
         }
         const reportDate = extractVentasReportDate(wb, depName, hIdx, file.name, xlsxLib);
         State.sales = rows;
+        State.salesAgents = salesAgents;
         State.desglose = buildDesgloseFallback(rows, State.clients);
         State.meta.venReportDate = reportDate;
         State.meta.venMeta = `${file.name} · ${rows.length} suc. · Reporte ${reportDate}`;
-        State.meta.venHub = `Cargado · ${file.name} (${rows.length} suc. · ${reportDate})`;
+        State.meta.venHub = `Cargado · ${file.name} (${rows.length} suc. · ${salesAgents.length} agentes · ${reportDate})`;
         State.meta.venPeriodLabel = `Reporte: ${reportDate}`;
         saveKey(LS_KEYS.SALES, rows);
+        saveKey(LS_KEYS.SALES_AGENTS, salesAgents);
         saveKey(LS_KEYS.DESGLOSE, State.desglose);
         saveKey(LS_KEYS.META, State.meta);
-        if (!opts?.quiet) toast(`Avance actualizado (${reportDate}): ${rows.length} sucursales`);
+        if (!opts?.quiet) toast(`Avance actualizado (${reportDate}): ${rows.length} sucursales · ${salesAgents.length} agentes`);
       } else if (target === 'fin') {
         const sheetName =
           wb.SheetNames.find((n: string) => /finanz|corte|pago|confir|banco|acred/i.test(norm(n))) ||
@@ -11958,6 +12166,7 @@ async function copyTxt(){
     updateExPubResultsOnly,
     updateVentasResultsOnly,
     shareVentasSummary,
+    shareVentasAgentsSummary,
     shareBranchReport,
     shareDesgloseSummary,
     toggleVenExp,
