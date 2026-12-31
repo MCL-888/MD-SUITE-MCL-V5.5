@@ -147,6 +147,10 @@ export function initMdSuite() {
   let isClientsSyncing = false;
   let isAsesorCloudSyncing = false;
   let isTasksCloudSyncing = false;
+  let isMailLogCloudSyncing = false;
+  let isSentGuidesCloudSyncing = false;
+  let _lastMultiDeviceSyncAt = 0;
+  const MULTI_DEVICE_SYNC_INTERVAL_MS = 2 * 60 * 1000;
 
   // ---------- Datos Iniciales Precargados (3 Clientes de Ejemplo + Muestras) ----------
   const DEFAULT_CLIENTS = (
@@ -299,7 +303,7 @@ export function initMdSuite() {
     mailPaste: '',
     mailRes: null,
     mailLog: [],
-    mailLogMeta: {seq: 1, lastBackupAt: '', lastBackupStatus: '', pendingSync: false, lastPayMethod: 'Transferencia'},
+    mailLogMeta: {seq: 1, lastBackupAt: '', lastBackupStatus: '', lastCloudSyncAt: '', pendingSync: false, lastPayMethod: 'Transferencia', deletedMap: {} as Record<string, string>},
     mailLogFilterMonth: 'ALL',
     mailLogFilterDate: '',
     mailLogFilterClient: '',
@@ -1261,10 +1265,15 @@ export function initMdSuite() {
       seq: 1,
       lastBackupAt: '',
       lastBackupStatus: '',
+      lastCloudSyncAt: '',
       pendingSync: false,
       lastPayMethod: 'Transferencia',
+      deletedMap: {},
       ...(savedMailLogMeta && typeof savedMailLogMeta === 'object' ? savedMailLogMeta : {}),
     };
+    if (!State.mailLogMeta.deletedMap || typeof State.mailLogMeta.deletedMap !== 'object') {
+      State.mailLogMeta.deletedMap = {};
+    }
     const savedAsesorLedger = readJ(LS_KEYS.ASESOR_LEDGER, []);
     State.asesorLedger = Array.isArray(savedAsesorLedger) ? savedAsesorLedger : [];
     const savedAsesorMeta = readJ(LS_KEYS.ASESOR_LEDGER_META, null);
@@ -2638,6 +2647,7 @@ export function initMdSuite() {
     }
 
     LS.set(LS_KEYS.META, State.meta);
+    void syncSentGuidesWithCloud(true);
     if (ledgerTouched > 0) {
       persistAsesorLedger(true);
       void syncAsesorLedgerWithCloud(true);
@@ -3403,9 +3413,154 @@ export function initMdSuite() {
     }
   }
 
+  async function syncMailLogWithCloud(silent = true) {
+    if (isMailLogCloudSyncing) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    isMailLogCloudSyncing = true;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 30000) : null;
+    try {
+      const res = await fetch(DRIVE_SYNC_URL, {
+        method: 'POST',
+        headers: {'Content-Type': 'text/plain;charset=utf-8'},
+        body: JSON.stringify({
+          token: DRIVE_SYNC_TOKEN,
+          action: 'syncMailLog',
+          entries: State.mailLog || [],
+          deletedMap: State.mailLogMeta?.deletedMap || {},
+        }),
+        signal: controller?.signal,
+        cache: 'no-store',
+      });
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data || data.ok !== true) {
+        const msg = String(data?.error || data?.message || '');
+        if (silent && msg.toLowerCase().includes('no soportada')) return;
+        throw new Error(msg || 'Actualiza el Script de Google Drive (⚙️ Script Nube)');
+      }
+      if (Array.isArray(data.entries)) {
+        const merged = data.entries
+          .filter((e: any) => e && e.id)
+          .sort((a: any, b: any) => {
+            const ka = `${a.date || ''} ${a.time || ''} ${a.updatedAt || ''}`;
+            const kb = `${b.date || ''} ${b.time || ''} ${b.updatedAt || ''}`;
+            return kb.localeCompare(ka);
+          });
+        State.mailLog = merged;
+        const delMap = data.deletedMap && typeof data.deletedMap === 'object' ? data.deletedMap : {};
+        State.mailLogMeta.deletedMap = delMap;
+        let maxSeq = Math.max(1, Number(State.mailLogMeta?.seq) || 1);
+        const allIds = [...merged.map((e: any) => String(e.id || '')), ...Object.keys(delMap)];
+        for (const id of allIds) {
+          const m = /^ENV-(\d+)/i.exec(id);
+          if (m) {
+            const n = parseInt(m[1], 10);
+            if (Number.isFinite(n) && n >= maxSeq) maxSeq = n + 1;
+          }
+        }
+        State.mailLogMeta.seq = maxSeq;
+        State.mailLogMeta.lastCloudSyncAt = nowStamp();
+        State.mailLogMeta.pendingSync = false;
+        persistMailLog(false);
+        reconcileAsesorLedger(false);
+        updateNotificationBellBadge();
+        if (State.tab === 'cobranza' || State.tab === 'envios') {
+          refreshMailLogAreaOnly();
+        }
+      }
+    } catch (e: any) {
+      if (!silent) {
+        const errMsg = e?.name === 'AbortError' ? 'Tiempo agotado' : e?.message || 'Error de conexión';
+        toast(`Correos pendientes de sincronizar: ${errMsg}`, 4000);
+      }
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      isMailLogCloudSyncing = false;
+    }
+  }
+
+  async function syncSentGuidesWithCloud(silent = true) {
+    if (isSentGuidesCloudSyncing) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    isSentGuidesCloudSyncing = true;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 30000) : null;
+    try {
+      const res = await fetch(DRIVE_SYNC_URL, {
+        method: 'POST',
+        headers: {'Content-Type': 'text/plain;charset=utf-8'},
+        body: JSON.stringify({
+          token: DRIVE_SYNC_TOKEN,
+          action: 'syncSentGuides',
+          sentGuides: State.meta?.sentGuides || {},
+        }),
+        signal: controller?.signal,
+        cache: 'no-store',
+      });
+      const text = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data || data.ok !== true) {
+        const msg = String(data?.error || data?.message || '');
+        if (silent && msg.toLowerCase().includes('no soportada')) return;
+        throw new Error(msg || 'Actualiza el Script de Google Drive (⚙️ Script Nube)');
+      }
+      if (data.sentGuides && typeof data.sentGuides === 'object') {
+        if (!State.meta.sentGuides || typeof State.meta.sentGuides !== 'object') {
+          State.meta.sentGuides = {};
+        }
+        let changed = false;
+        for (const [rawKey, rawTs] of Object.entries(data.sentGuides)) {
+          const g = String(rawKey || '').trim().toUpperCase();
+          const ts = String(rawTs || '').trim();
+          if (!g || !ts) continue;
+          if (!State.meta.sentGuides[g] || ts > State.meta.sentGuides[g]) {
+            State.meta.sentGuides[g] = ts;
+            changed = true;
+          }
+        }
+        if (changed) {
+          saveKey(LS_KEYS.META, State.meta);
+          if (State.tab === 'envios') renderTabContent();
+        }
+      }
+    } catch (e: any) {
+      if (!silent) {
+        const errMsg = e?.name === 'AbortError' ? 'Tiempo agotado' : e?.message || 'Error de conexión';
+        toast(`Guías pendientes de sincronizar: ${errMsg}`, 4000);
+      }
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      isSentGuidesCloudSyncing = false;
+    }
+  }
+
   async function syncAsesorAllCloud(silent = false) {
     await syncAsesorLedgerWithCloud(silent);
     await syncAsesorTasksWithCloud(silent);
+    await Promise.allSettled([
+      syncMailLogWithCloud(true),
+      syncSentGuidesWithCloud(true),
+    ]);
+    _lastMultiDeviceSyncAt = Date.now();
+  }
+
+  async function maybeAutoSyncMultiDevice() {
+    if (!isSessionValid()) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (Date.now() - _lastMultiDeviceSyncAt < MULTI_DEVICE_SYNC_INTERVAL_MS) return;
+    _lastMultiDeviceSyncAt = Date.now();
+    await syncAsesorAllCloud(true);
   }
 
   function renderTaskCardHtml(t: AsesorTask, todayIso: string, context: 'JORNADA' | 'TAREAS'): string {
@@ -6864,11 +7019,15 @@ async function copyTxt(){
   }
   function nextMailLogId(): string {
     let seq = Math.max(1, Number(State.mailLogMeta?.seq) || 1);
-    const existing = new Set((State.mailLog || []).map((e: any) => e.id));
-    let id = `ENV-${String(seq).padStart(4, '0')}`;
+    const existing = new Set([
+      ...(State.mailLog || []).map((e: any) => e.id),
+      ...Object.keys(State.mailLogMeta?.deletedMap || {}),
+    ]);
+    const randTag = () => Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, 'X');
+    let id = `ENV-${String(seq).padStart(4, '0')}-${randTag()}`;
     while (existing.has(id)) {
       seq++;
-      id = `ENV-${String(seq).padStart(4, '0')}`;
+      id = `ENV-${String(seq).padStart(4, '0')}-${randTag()}`;
     }
     State.mailLogMeta.seq = seq + 1;
     return id;
@@ -6955,6 +7114,7 @@ async function copyTxt(){
     reconcileAsesorLedger(true);
     refreshMailLogAreaOnly();
     void backupMailLogToDrive(true);
+    void syncMailLogWithCloud(true);
     void syncAsesorLedgerWithCloud(true);
     return entry;
   }
@@ -7690,6 +7850,7 @@ async function copyTxt(){
     refreshMailLogAreaOnly();
     toast(`Envío ${entry.id} actualizado`);
     void backupMailLogToDrive(true);
+    void syncMailLogWithCloud(true);
   }
   function confirmDeleteMailLogEntry(entryId: string) {
     const entry = (State.mailLog || []).find((e: any) => e.id === entryId);
@@ -7705,12 +7866,17 @@ async function copyTxt(){
       </div>`);
   }
   function deleteMailLogEntry(entryId: string) {
+    if (!State.mailLogMeta.deletedMap || typeof State.mailLogMeta.deletedMap !== 'object') {
+      State.mailLogMeta.deletedMap = {};
+    }
+    State.mailLogMeta.deletedMap[entryId] = new Date().toISOString();
     State.mailLog = (State.mailLog || []).filter((e: any) => e.id !== entryId);
     persistMailLog(true);
     closeModal();
     refreshMailLogAreaOnly();
     toast(`Envío ${entryId} eliminado`);
     if (State.mailLog.length) void backupMailLogToDrive(true);
+    void syncMailLogWithCloud(true);
   }
   function clearMailLogFilters() {
     State.mailLogFilterMonth = 'ALL';
@@ -12352,6 +12518,8 @@ async function copyTxt(){
     syncClientsFromDriveAvance,
     syncAsesorLedgerWithCloud,
     syncAsesorTasksWithCloud,
+    syncMailLogWithCloud,
+    syncSentGuidesWithCloud,
     syncAsesorAllCloud,
     setAsesorSubTab,
     openAsesorTaskModal,
@@ -12908,6 +13076,7 @@ async function copyTxt(){
       showPendingMorningSyncNotice();
       void maybeRunScheduledMorningSync();
       maybeRunScheduledReminders();
+      void maybeAutoSyncMultiDevice();
     }
   });
   window.addEventListener('pagehide', saveWorkspaceSnapshotNow);
@@ -12926,10 +13095,12 @@ async function copyTxt(){
     showPendingMorningSyncNotice();
     void maybeRunScheduledMorningSync();
     maybeRunScheduledReminders();
+    void maybeAutoSyncMultiDevice();
     void refreshAndroidScheduledNotifications();
   });
   renderAuthOrApp();
   void maybeRunScheduledMorningSync();
   maybeRunScheduledReminders();
+  void maybeAutoSyncMultiDevice();
   void maybeSilentCheckAppUpdate();
 }

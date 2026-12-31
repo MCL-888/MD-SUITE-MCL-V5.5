@@ -574,16 +574,222 @@ function doPost(e) {
       }
     }
 
-    // 4) Respaldo congelado manual inmediato (incluye TABLERO, BD_Entregas, BD_Tareas y RESUMEN_JORNADA)
+    // 4) Respaldo congelado manual inmediato (incluye TABLERO, BD_Entregas, BD_Tareas, Correos_Finanzas y Guias_Enviadas)
     if (body.action === 'backupAsesorNow') {
       var res = createDailyAsesorBackupSnapshot();
       return mdJson_(res);
+    }
+
+    // 5) Sincronización bidireccional multi-dispositivo de Bitácora de Correos y Alertas Finanzas (24h/48h)
+    if (body.action === 'syncMailLog') {
+      var lockM = LockService.getScriptLock();
+      lockM.waitLock(25000);
+      try {
+        var ssM = mdGetOrCreateAsesorSheet_();
+        var shM = mdGetOrCreateMailLogSheet_(ssM);
+        var lastM = shM.getLastRow();
+        var existingM = lastM > 1 ? shM.getRange(2, 1, lastM - 1, 5).getValues() : [];
+        var mapM = {};
+        existingM.forEach(function(r) {
+          var id = String(r[0] || '').trim();
+          if (!id) return;
+          var upd = String(r[1] || '');
+          var del = String(r[2] || '').toUpperCase() === 'SI';
+          var obj = null;
+          try { obj = JSON.parse(String(r[4] || '{}')); } catch (err) { obj = null; }
+          if (obj && obj.id) {
+            obj.updatedAt = obj.updatedAt || upd;
+            mapM[id] = { id: id, updatedAt: upd, deleted: del, obj: obj };
+          } else if (del) {
+            mapM[id] = { id: id, updatedAt: upd, deleted: true, obj: null };
+          }
+        });
+
+        var incEntries = Array.isArray(body.entries) ? body.entries : [];
+        var incDeleted = (body.deletedMap && typeof body.deletedMap === 'object') ? body.deletedMap : {};
+
+        incEntries.forEach(function(ent) {
+          if (!ent || !ent.id) return;
+          var id = String(ent.id).trim();
+          var incUpd = String(ent.updatedAt || ent.sentAt || new Date().toISOString());
+          var cur = mapM[id];
+          if (!cur || incUpd >= String(cur.updatedAt || '')) {
+            ent.updatedAt = incUpd;
+            mapM[id] = { id: id, updatedAt: incUpd, deleted: false, obj: ent };
+          }
+        });
+
+        Object.keys(incDeleted).forEach(function(id) {
+          var delAt = String(incDeleted[id] || new Date().toISOString());
+          var cur = mapM[id];
+          if (!cur || delAt >= String(cur.updatedAt || '')) {
+            mapM[id] = { id: id, updatedAt: delAt, deleted: true, obj: null };
+          }
+        });
+
+        var mergedList = Object.keys(mapM).map(function(k) { return mapM[k]; });
+        mergedList.sort(function(a, b) {
+          var sa = (a.obj && Number(a.obj.seq)) || 0;
+          var sb = (b.obj && Number(b.obj.seq)) || 0;
+          return sa - sb || String(a.updatedAt).localeCompare(String(b.updatedAt));
+        });
+
+        var outRows = mergedList.map(function(item) {
+          var summary = 'Eliminado';
+          if (item.obj) {
+            var its = Array.isArray(item.obj.items) ? item.obj.items : [];
+            var docCount = its.length || Number(item.obj.docCount || 0);
+            var total = its.length
+              ? its.reduce(function(acc, it) { return acc + (Number(it && it.amount) || 0); }, 0)
+              : Number(item.obj.total || 0);
+            var cliSet = {};
+            its.forEach(function(it) {
+              var cn = String((it && (it.clientName || it.clientCode)) || '').trim();
+              if (cn) cliSet[cn] = true;
+            });
+            var clientsTxt = Object.keys(cliSet).slice(0, 3).join(', ') || String(item.obj.clients || '');
+            summary = (clientsTxt ? clientsTxt + ' · ' : '') + docCount + ' docs · $' + total.toFixed(2);
+          }
+          return [
+            mdSafeCell_(item.id),
+            mdSafeCell_(item.updatedAt),
+            item.deleted ? 'SI' : 'NO',
+            mdSafeCell_(summary),
+            item.obj ? JSON.stringify(item.obj) : '{}'
+          ];
+        });
+
+        if (lastM > 1) shM.getRange(2, 1, lastM - 1, 5).clearContent();
+        if (outRows.length) shM.getRange(2, 1, outRows.length, 5).setValues(outRows);
+
+        var activeEntries = [];
+        var deletedMapOut = {};
+        mergedList.forEach(function(item) {
+          if (item.deleted) deletedMapOut[item.id] = item.updatedAt;
+          else if (item.obj) activeEntries.push(item.obj);
+        });
+
+        return mdJson_({
+          ok: true,
+          entries: activeEntries,
+          deletedMap: deletedMapOut,
+          updatedAt: new Date().toISOString()
+        });
+      } finally {
+        lockM.releaseLock();
+      }
+    }
+
+    // 6) Sincronización bidireccional multi-dispositivo de Guías Confirmadas como Enviadas
+    if (body.action === 'syncSentGuides') {
+      var lockG = LockService.getScriptLock();
+      lockG.waitLock(25000);
+      try {
+        var ssG = mdGetOrCreateAsesorSheet_();
+        var shG = mdGetOrCreateSentGuidesSheet_(ssG);
+        var lastG = shG.getLastRow();
+        var existingG = lastG > 1 ? shG.getRange(2, 1, lastG - 1, 2).getValues() : [];
+        var mapG = {};
+        existingG.forEach(function(r) {
+          var g = String(r[0] || '').trim().toUpperCase();
+          var ts = String(r[1] || '').trim();
+          if (g) mapG[g] = ts || new Date().toISOString();
+        });
+        var incG = (body.sentGuides && typeof body.sentGuides === 'object') ? body.sentGuides : {};
+        Object.keys(incG).forEach(function(k) {
+          var g = String(k || '').trim().toUpperCase();
+          var ts = String(incG[k] || '').trim();
+          if (g && ts && (!mapG[g] || ts > mapG[g])) {
+            mapG[g] = ts;
+          }
+        });
+        var keysG = Object.keys(mapG).sort();
+        var rowsG = keysG.map(function(g) { return [mdSafeCell_(g), mdSafeCell_(mapG[g])]; });
+        if (lastG > 1) shG.getRange(2, 1, lastG - 1, 2).clearContent();
+        if (rowsG.length) shG.getRange(2, 1, rowsG.length, 2).setValues(rowsG);
+        return mdJson_({ ok: true, sentGuides: mapG, updatedAt: new Date().toISOString() });
+      } finally {
+        lockG.releaseLock();
+      }
     }
 
     return mdJson_({ ok: false, error: 'Accion no soportada' });
   } catch (err) {
     return mdJson_({ ok: false, error: String(err) });
   }
+}
+
+// ---------- Descarga de los 5 reportes Excel desde Drive (doGet) ----------
+var MD_DATA_FOLDER = 'MD_SUITE_DATA';
+
+function mdNormName_(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').trim();
+}
+
+function mdClassifyDriveReport_(fileName) {
+  var n = mdNormName_(fileName);
+  if (n.indexOf('existenc') !== -1 || n.indexOf('catalog') !== -1 || n.indexOf('inventar') !== -1) return 'existencia';
+  if (n.indexOf('cobrar') !== -1 || n.indexOf('cxc') !== -1 || n.indexOf('cobranza') !== -1 || n.indexOf('entrefac') !== -1) return 'cxc';
+  if (n.indexOf('guia') !== -1 || n.indexOf('envio') !== -1 || n.indexOf('paquet') !== -1 || n.indexOf('estafeta') !== -1 || n.indexOf('estrella') !== -1) return 'guias';
+  if (n.indexOf('avance') !== -1 || n.indexOf('venta') !== -1) return 'avance';
+  if (n.indexOf('finanz') !== -1 || n.indexOf('corte') !== -1 || n.indexOf('pago') !== -1 || n.indexOf('acred') !== -1) return 'finanzas';
+  return '';
+}
+
+function doGet(e) {
+  try {
+    var reqToken = (e && e.parameter && e.parameter.token) ? String(e.parameter.token).trim() : '';
+    if (reqToken !== MD_TOKEN) return mdJson_({ ok: false, error: 'Token invalido' });
+    var folders = DriveApp.getFoldersByName(MD_DATA_FOLDER);
+    if (!folders.hasNext()) return mdJson_({ ok: false, error: 'Carpeta "' + MD_DATA_FOLDER + '" no encontrada' });
+    var folder = folders.next();
+    var files = folder.getFiles();
+    var picked = {};
+    while (files.hasNext()) {
+      var f = files.next();
+      if (f.isTrashed()) continue;
+      var name = f.getName();
+      if (!/\\.xlsx?$/i.test(name)) continue;
+      var key = mdClassifyDriveReport_(name);
+      if (!key) continue;
+      var modMs = f.getLastUpdated().getTime();
+      if (!picked[key] || modMs > picked[key].modMs) picked[key] = { file: f, modMs: modMs };
+    }
+    var archivos = {};
+    Object.keys(picked).forEach(function(k) {
+      var fileObj = picked[k].file;
+      archivos[k] = {
+        nombre: fileObj.getName(),
+        fechaModificacion: fileObj.getLastUpdated().toISOString(),
+        base64: Utilities.base64Encode(fileObj.getBlob().getBytes())
+      };
+    });
+    return mdJson_({ ok: true, actualizado: new Date().toISOString(), archivos: archivos });
+  } catch (err) {
+    return mdJson_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+function mdGetOrCreateMailLogSheet_(ss) {
+  var sh = ss.getSheetByName('Correos_Finanzas');
+  if (!sh) {
+    sh = ss.insertSheet('Correos_Finanzas');
+    sh.getRange(1, 1, 1, 5).setValues([['ID Envío', 'Última Modificación', 'Eliminado', 'Resumen', 'Datos JSON']]);
+    sh.getRange(1, 1, 1, 5).setBackground('#6D28D9').setFontColor('#FFFFFF').setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function mdGetOrCreateSentGuidesSheet_(ss) {
+  var sh = ss.getSheetByName('Guias_Enviadas');
+  if (!sh) {
+    sh = ss.insertSheet('Guias_Enviadas');
+    sh.getRange(1, 1, 1, 2).setValues([['Guía', 'Fecha Confirmación']]);
+    sh.getRange(1, 1, 1, 2).setBackground('#0891B2').setFontColor('#FFFFFF').setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
 }
 
 function mdGetOrCreateTasksSheet_(ss) {
