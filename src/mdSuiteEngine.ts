@@ -85,6 +85,13 @@ import {
   type NotificationPermissionState,
   type NotificationPrefs,
 } from './notificationsHelper';
+import {
+  checkForAppUpdate,
+  getInstalledAppVersion,
+  installAppUpdate,
+  isNativeAndroidUpdaterAvailable,
+  type RemoteAppRelease,
+} from './appUpdater';
 
 let initialized = false;
 
@@ -11889,15 +11896,173 @@ async function copyTxt(){
       toast('No se pudo limpiar el caché en este navegador');
     }
   }
+  let _latestRemoteRelease: RemoteAppRelease | null = null;
+  let _isInstallingAppUpdate = false;
+
+  async function openAppUpdateModal() {
+    openModal(`
+      <div class="sec-head">
+        <div>
+          <h3 class="sec-title">🔄 Actualizaciones de MD Suite</h3>
+          <div style="font-size:11.5px;color:var(--muted)">Repositorio oficial · GitHub Releases + SHA-256</div>
+        </div>
+        <button type="button" class="btn btn-sec btn-sm" onclick="closeModal()">✕</button>
+      </div>
+      <div class="subcard" style="text-align:center;padding:22px 12px">
+        <div style="font-size:14px;font-weight:700">⏳ Consultando última versión disponible...</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px">Conectando con GitHub Releases (MCL-888/MD-SUITE-MCL-V5.5)</div>
+      </div>
+    `);
+
+    const res = await checkForAppUpdate();
+    _latestRemoteRelease = res.remote;
+    const instLabel = res.installed.versionCode
+      ? `V${esc(res.installed.versionName)} (Build ${res.installed.versionCode})`
+      : `V${esc(res.installed.versionName)} (${res.installed.isNativeAndroid ? 'Android' : 'Web / PWA'})`;
+
+    if (res.error || !res.remote) {
+      openModal(`
+        <div class="sec-head">
+          <div>
+            <h3 class="sec-title">🔄 Actualizaciones de MD Suite</h3>
+            <div style="font-size:11.5px;color:var(--muted)">Instalada: ${instLabel}</div>
+          </div>
+          <button type="button" class="btn btn-sec btn-sm" onclick="closeModal()">✕</button>
+        </div>
+        <div class="subcard" style="margin-bottom:10px;border-color:var(--amber)">
+          <div style="font-weight:700;font-size:13px;margin-bottom:4px">Estado de la búsqueda</div>
+          <div style="font-size:12.5px;color:var(--muted);line-height:1.45">${esc(res.error || 'No se encontró ninguna versión publicada.')}</div>
+        </div>
+        <div class="grid-2">
+          <button type="button" class="btn btn-sync btn-sm" onclick="openAppUpdateModal()">↻ Reintentar</button>
+          <button type="button" class="btn btn-sec btn-sm" onclick="openAppInfoModal()">‹ Volver al menú</button>
+        </div>
+      `);
+      return;
+    }
+
+    const r = res.remote;
+    const sizeMb = r.sizeBytes > 0 ? `${(r.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : '';
+    const pubDate = r.publishedAt ? formatDMY(r.publishedAt.slice(0, 10)) : '';
+    const statusBadge = res.hasUpdate
+      ? '<span class="badge b-ok">✨ Nueva versión disponible</span>'
+      : '<span class="badge b-info">✓ Tu app está al día</span>';
+
+    openModal(`
+      <div class="sec-head">
+        <div>
+          <h3 class="sec-title">🔄 Actualizaciones de MD Suite</h3>
+          <div style="font-size:11.5px;color:var(--muted)">Verificación segura por HTTPS + SHA-256</div>
+        </div>
+        <button type="button" class="btn btn-sec btn-sm" onclick="closeModal()">✕</button>
+      </div>
+      <div class="subcard" style="margin-bottom:10px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:12px;color:var(--muted)">Estado</span>
+          ${statusBadge}
+        </div>
+        <div class="divider"></div>
+        <div style="display:flex;justify-content:space-between"><span>Versión instalada</span><b class="mono">${instLabel}</b></div><div class="divider"></div>
+        <div style="display:flex;justify-content:space-between"><span>Última en GitHub</span><b class="mono">V${esc(r.versionName)}${r.versionCode ? ` (Build ${r.versionCode})` : ''}</b></div><div class="divider"></div>
+        <div style="display:flex;justify-content:space-between"><span>Archivo APK</span><b class="mono" style="font-size:11.5px">${esc(r.apkName)}${sizeMb ? ` · ${sizeMb}` : ''}</b></div>
+        ${pubDate ? `<div class="divider"></div><div style="display:flex;justify-content:space-between"><span>Publicada</span><b>${esc(pubDate)}</b></div>` : ''}
+        ${r.sha256 ? `<div class="divider"></div><div style="display:flex;justify-content:space-between;gap:8px"><span>Integridad</span><b class="mono" style="font-size:10.5px;color:var(--green-text)">SHA-256: ${esc(r.sha256.slice(0, 14))}…</b></div>` : ''}
+      </div>
+      ${
+        r.notes
+          ? `<div class="subcard" style="margin-bottom:10px">
+              <div class="field-lbl" style="margin-bottom:4px">Novedades de esta versión</div>
+              <div style="font-size:12px;color:var(--text);white-space:pre-line;line-height:1.45">${esc(r.notes)}</div>
+            </div>`
+          : ''
+      }
+      <div id="appUpdateStatusBox" style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.4">
+        ${
+          res.installed.isNativeAndroid
+            ? 'Al actualizar con la misma firma Release se conservan intactos tus datos locales (cartera, tareas y entregas).'
+            : 'Estás en navegador/PWA. Puedes descargar la APK oficial para Android o usar "Limpiar caché" para refrescar la web.'
+        }
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button id="appUpdateInstallBtn" type="button" class="btn ${res.hasUpdate ? 'btn-green' : 'btn-pri'}" style="width:100%" onclick="runAppUpdateInstall()">
+          ${res.installed.isNativeAndroid ? (res.hasUpdate ? '⬇️ Descargar e instalar actualización' : '⬇️ Reinstalar última APK') : '⬇️ Descargar última APK (Android)'}
+        </button>
+        <div class="grid-2">
+          <button type="button" class="btn btn-sec btn-sm" onclick="openAppUpdateModal()">↻ Revisar de nuevo</button>
+          <a class="btn btn-sec btn-sm" href="${esc(safeHttpsUrl(r.htmlUrl))}" target="_blank" rel="noopener noreferrer" style="text-align:center;text-decoration:none">Ver en GitHub ↗</a>
+        </div>
+      </div>
+    `);
+  }
+
+  async function runAppUpdateInstall() {
+    if (!_latestRemoteRelease) return toast('Consulta actualizaciones primero');
+    if (_isInstallingAppUpdate) return;
+    _isInstallingAppUpdate = true;
+    const btn = document.getElementById('appUpdateInstallBtn') as HTMLButtonElement | null;
+    const box = document.getElementById('appUpdateStatusBox');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Descargando y verificando SHA-256...';
+    }
+    if (box) {
+      box.innerHTML = '<b>Descargando APK oficial...</b> No cierres la aplicación mientras se verifica la firma criptográfica SHA-256.';
+    }
+    try {
+      const result = await installAppUpdate(_latestRemoteRelease);
+      if (result.needsPermission) {
+        if (box) {
+          box.innerHTML = '<b style="color:var(--amber-text)">Permiso requerido:</b> Activa <b>"Permitir desde esta fuente"</b> en la pantalla de Android que se abrió y luego vuelve aquí y toca el botón nuevamente.';
+        }
+        toast('Activa "Permitir desde esta fuente" y vuelve a tocar Instalar', 4500);
+      } else if (result.fallbackBrowser) {
+        toast('Descarga iniciada en el navegador', 3000);
+      } else {
+        if (box) {
+          box.innerHTML = '<b style="color:var(--green-text)">✓ Integridad SHA-256 verificada.</b> Confirma <b>"Actualizar"</b> en el instalador oficial de Android.';
+        }
+        toast('SHA-256 verificado · Abriendo instalador de Android...', 4000);
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Error al descargar la actualización';
+      if (box) {
+        box.innerHTML = `<b style="color:var(--red-text)">Error:</b> ${esc(msg)}`;
+      }
+      toast(msg, 4500);
+    } finally {
+      _isInstallingAppUpdate = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = isNativeAndroidUpdaterAvailable() ? '⬇️ Descargar e instalar actualización' : '⬇️ Descargar última APK (Android)';
+      }
+    }
+  }
+
+  async function maybeSilentCheckAppUpdate() {
+    if (!isNativeAndroidUpdaterAvailable() || !isSessionValid()) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const today = todayISO();
+    if (State.meta.lastAppUpdateCheckDate === today) return;
+    State.meta.lastAppUpdateCheckDate = today;
+    saveKey(LS_KEYS.META, State.meta);
+    try {
+      const res = await checkForAppUpdate();
+      if (res.hasUpdate && res.remote) {
+        toast(`✨ Nueva actualización disponible (Build ${res.remote.versionCode}). Ábrela en ⋮ → Buscar actualizaciones`, 5500);
+      }
+    } catch {}
+  }
+
   function openAppInfoModal() {
     const nextMdus = `MDUS-${String(State.mdusSeq).padStart(3, '0')}`;
     const storageLbl = getLocalStorageUsageLabel();
     openModal(`
       <div class="sec-head"><h3 class="sec-title">MENÚ Y CONFIGURACIÓN</h3><button class="btn btn-sec btn-sm" onclick="closeModal()">✕</button></div>
-      <div class="grid-2" style="margin-bottom:10px">
+      <div class="grid-2" style="margin-bottom:8px">
         <button type="button" class="btn btn-pri btn-sm" onclick="closeModal();selectTab('cargas')">☁️ Centro de Cargas</button>
         <button type="button" class="btn btn-sec btn-sm" onclick="closeModal();openNotificationsModal()">🔔 Notificaciones</button>
       </div>
+      <button type="button" class="btn btn-sync btn-sm" style="width:100%;margin-bottom:10px" onclick="openAppUpdateModal()">🔄 Buscar actualizaciones de la app</button>
       <div class="subcard">
         <div style="display:flex;justify-content:space-between"><span>Nombre</span><b>MD SUITE MCL V5.5</b></div><div class="divider"></div>
         <div style="display:flex;justify-content:space-between"><span>Marca</span><b>Refacciones MD</b></div><div class="divider"></div>
@@ -12213,6 +12378,8 @@ async function copyTxt(){
     toggleNotifPref,
     openNotifTarget,
     openAppInfoModal,
+    openAppUpdateModal,
+    runAppUpdateInstall,
     clearAppAssetCache,
     unlockAdminKeyGen,
     generateAdminKeyNow,
@@ -12764,4 +12931,5 @@ async function copyTxt(){
   renderAuthOrApp();
   void maybeRunScheduledMorningSync();
   maybeRunScheduledReminders();
+  void maybeSilentCheckAppUpdate();
 }
