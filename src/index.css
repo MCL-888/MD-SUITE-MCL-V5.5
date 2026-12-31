@@ -977,6 +977,14 @@ html[data-theme="dark"] .more-dd-menu{box-shadow:0 14px 32px rgba(0,0,0,.5)}
   cursor:pointer;touch-action:manipulation;margin-bottom:10px;text-align:left;
 }
 .collapse-toggle-bar:hover{border-color:var(--primary)}
+.btn-sync{
+  background:#0891B2;color:#fff;border:1px solid #0E7490;
+}
+.btn-sync:hover{background:#0E7490;border-color:#155E75}
+html[data-theme="dark"] .btn-sync{
+  background:#0891B2;color:#ECFEFF;border-color:#22D3EE;
+}
+html[data-theme="dark"] .btn-sync:hover{background:#06B6D4;color:#083344}
 
 @media print{
   .no-print,.welcome-overlay{display:none !important}

@@ -960,15 +960,61 @@ export function initMdSuite() {
     };
   }
 
+  const WORKSPACE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutos de inactividad
   let _lastWorkspaceJson = '';
+  let _lastUiActivityAt = Date.now();
+  let _lastUiActivityDate = todayISO();
+
+  function clearTransientFilteredCache() {
+    State.exSingleQ = '';
+    State.exBatchText = '';
+    State.batchRes = null;
+    State.cobRes = null;
+    State.cobSearch = '';
+    State.cobSelectedKeys.clear();
+    State.cobFiltersOpen = true;
+    State.mailSelectedKeys.clear();
+    State.mailFilterCli = '';
+    State.mailPaste = '';
+    State.mailRes = null;
+    State.envApplied = false;
+    State.envGroups = [];
+    State.envDeliveryQ = '';
+    State.envClient = '';
+    State.envSearch = '';
+    State.envFiltersOpen = true;
+    _lastWorkspaceJson = '';
+    try {
+      localStorage.removeItem(LS_KEYS.WORKSPACE);
+    } catch {}
+  }
+
+  function maybeExpireTransientCacheOnReturn() {
+    const now = Date.now();
+    const today = todayISO();
+    const expired = now - _lastUiActivityAt > WORKSPACE_CACHE_TTL_MS || _lastUiActivityDate !== today;
+    _lastUiActivityAt = now;
+    _lastUiActivityDate = today;
+    if (expired) {
+      clearTransientFilteredCache();
+      if (isSessionValid()) renderTabContent();
+    }
+  }
+
   function saveWorkspaceSnapshotNow() {
     if (_wsSaveTimer !== null) {
       clearTimeout(_wsSaveTimer);
       _wsSaveTimer = null;
     }
     if (_wsBooting || !isSessionValid()) return;
+    _lastUiActivityAt = Date.now();
+    _lastUiActivityDate = todayISO();
     try {
-      const payload = buildWorkspaceSnapshotPayload();
+      const payload = {
+        ...buildWorkspaceSnapshotPayload(),
+        savedAt: _lastUiActivityAt,
+        savedDate: _lastUiActivityDate,
+      };
       const serialized = JSON.stringify(payload);
       if (serialized === _lastWorkspaceJson) return;
       try {
@@ -987,6 +1033,8 @@ export function initMdSuite() {
 
   function scheduleWorkspaceSave(delayMs = 240) {
     if (_wsBooting || !isSessionValid()) return;
+    _lastUiActivityAt = Date.now();
+    _lastUiActivityDate = todayISO();
     if (_wsSaveTimer !== null) clearTimeout(_wsSaveTimer);
     _wsSaveTimer = setTimeout(() => {
       _wsSaveTimer = null;
@@ -1001,6 +1049,14 @@ export function initMdSuite() {
       if (!raw) return;
       const ws = JSON.parse(raw);
       if (!ws || typeof ws !== 'object') return;
+      const savedAt = Number(ws.savedAt) || 0;
+      const savedDate = String(ws.savedDate || '');
+      if (!savedAt || Date.now() - savedAt > WORKSPACE_CACHE_TTL_MS || savedDate !== todayISO()) {
+        try {
+          localStorage.removeItem(LS_KEYS.WORKSPACE);
+        } catch {}
+        return;
+      }
       if (typeof ws.tab === 'string' && VALID_WORKSPACE_TABS.has(ws.tab)) State.tab = ws.tab;
       if (typeof ws.asesorSub === 'string' && ['JORNADA', 'TAREAS'].includes(ws.asesorSub)) State.asesorSub = ws.asesorSub;
       else if (ws.asesorSub === 'CONTROL') State.asesorSub = 'JORNADA';
@@ -1011,7 +1067,7 @@ export function initMdSuite() {
         _pendingRestoreScrollTop = Math.max(0, ws.scrollTop);
         _lastTabScrollTop = _pendingRestoreScrollTop;
       }
-      if (['CONSULTA', 'EXPRESS', 'LOTE', 'PUBLICO'].includes(ws.exSub)) State.exSub = ws.exSub;
+      if (['CONSULTA', 'LOTE'].includes(ws.exSub)) State.exSub = ws.exSub;
       if (typeof ws.exExpressQ === 'string') State.exExpressQ = ws.exExpressQ;
       if (typeof ws.exSingleCli === 'string') State.exSingleCli = ws.exSingleCli;
       if (typeof ws.exSingleDisc === 'string' || typeof ws.exSingleDisc === 'number') State.exSingleDisc = String(ws.exSingleDisc);
@@ -1380,13 +1436,14 @@ export function initMdSuite() {
     if (!act.tab || !VALID_WIDGET_TABS.has(act.tab) || !isSessionValid()) return;
     let changed = false;
     let openNewTaskAfter = false;
-    if (act.tab === 'existencias' && act.sub && ['CONSULTA', 'EXPRESS', 'LOTE', 'PUBLICO'].includes(act.sub)) {
-      if (State.exSub !== act.sub) {
-        State.exSub = act.sub;
+    if (act.tab === 'existencias') {
+      const targetSub = act.sub === 'LOTE' ? 'LOTE' : 'CONSULTA';
+      if (State.exSub !== targetSub) {
+        State.exSub = targetSub;
         changed = true;
       }
-      if (act.sub === 'EXPRESS' && act.query) {
-        State.exExpressQ = act.query;
+      if (act.query) {
+        State.exSingleQ = act.query;
         changed = true;
       }
     } else if (act.tab === 'clientes' && act.sub === 'VISTA360') {
@@ -3110,8 +3167,8 @@ export function initMdSuite() {
       </div>
 
       <div class="asesor-actions-bar" style="margin-bottom:10px">
-        <button type="button" class="btn btn-pri btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>
-          ${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}
+        <button type="button" class="btn btn-sync btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>
+          ${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Sincronizar'}
         </button>
         <details class="more-dd">
           <summary>⋯ Más</summary>
@@ -3419,7 +3476,7 @@ export function initMdSuite() {
 
       <div class="asesor-actions-bar" style="margin-bottom:10px">
         <button type="button" class="btn btn-pri btn-sm" onclick="openAsesorTaskModal('','JORNADA')">+ Nueva actividad hoy</button>
-        <button type="button" class="btn btn-sec btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
+        <button type="button" class="btn btn-sync btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Sincronizar'}</button>
         <details class="more-dd">
           <summary>⋯ Más</summary>
           <div class="more-dd-menu">
@@ -3599,7 +3656,7 @@ export function initMdSuite() {
 
       <div class="asesor-actions-bar" style="margin-bottom:10px">
         <button type="button" class="btn btn-pri btn-sm" onclick="openAsesorTaskModal('','TAREAS')">+ Nueva Tarea</button>
-        <button type="button" class="btn btn-sec btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
+        <button type="button" class="btn btn-sync btn-sm" onclick="syncAsesorAllCloud(false)" ${isAsesorCloudSyncing || isTasksCloudSyncing ? 'disabled' : ''}>${isAsesorCloudSyncing || isTasksCloudSyncing ? '⏳ Sincronizando...' : '↻ Sincronizar'}</button>
         <details class="more-dd">
           <summary>⋯ Más</summary>
           <div class="more-dd-menu">
@@ -3992,20 +4049,112 @@ export function initMdSuite() {
   }
 
   /* ============================================================================
-     1. EXISTENCIAS (Consulta Individual, Lote 100, Link Clientes + HTML Offline)
+     1. EXISTENCIAS (Consulta Individual, Por Lote 300, Link Clientes en Modal)
   ============================================================================ */
+  function renderExDiscountControlHtml(kind: 'SINGLE' | 'BATCH', rawVal: any): string {
+    const num = Math.round(numVal(rawVal));
+    const cur = num >= 20 && num <= 60 ? num : 0;
+    const quick = [0, 20, 35, 40];
+    const opts = [0, ...Array.from({length: 41}, (_, i) => 20 + i)];
+    return `
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+        ${quick
+          .map(
+            (v) =>
+              `<button type="button" class="chip ${cur === v ? 'active' : ''}" style="margin:0;padding:4px 10px;font-size:11.5px" onclick="setExDiscount('${kind}',${v})">${v === 0 ? 'Sin desc.' : `${v}%`}</button>`,
+          )
+          .join('')}
+      </div>
+      <select class="sel" style="margin-bottom:8px" onchange="setExDiscount('${kind}',Number(this.value))">
+        ${opts
+          .map((v) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${v === 0 ? '0% (Sin descuento)' : `${v}% de descuento`}</option>`)
+          .join('')}
+      </select>`;
+  }
+
+  function setExDiscount(kind: 'SINGLE' | 'BATCH', pct: number) {
+    const clean = pct >= 20 && pct <= 60 ? String(Math.round(pct)) : '';
+    if (kind === 'SINGLE') {
+      State.exSingleDisc = clean;
+      renderTabContent();
+    } else {
+      State.exBatchDisc = clean;
+      renderTabContent();
+    }
+  }
+
+  function openPublicClientLinkModal() {
+    const cartItems = Array.from(State.pubCart.values()) as any[];
+    const orderText = buildPublicOrderText();
+    openModal(`
+      <div class="sec-head">
+        <div>
+          <h3 class="sec-title">🔗 Link Clientes · Catálogo Público</h3>
+          <div style="font-size:11.5px;color:var(--muted)">Sin precios ni stock exacto · HTML offline o pedido rápido</div>
+        </div>
+        <button type="button" class="btn btn-sec btn-sm" onclick="closeModal()">✕</button>
+      </div>
+      <div class="subcard" style="margin-bottom:10px;border-color:var(--cyan)">
+        <p style="font-size:12px;color:var(--muted);margin:0 0 8px 0">Exporta un archivo HTML offline para que tus clientes consulten disponibilidad y armen su pedido.</p>
+        <button type="button" class="btn btn-pri btn-sm" style="width:100%" onclick="downloadStandalonePublicHtml()">⬇️ Descargar HTML Público Offline</button>
+      </div>
+      <div class="subcard" style="margin-bottom:10px">
+        <label class="field-lbl">Armar pedido público rápido</label>
+        <input class="inp" type="search" placeholder="Buscar código o descripción..." value="${esc(State.pubQ)}" oninput="State.pubQ=this.value;updateExPubResultsOnly()" style="margin-bottom:8px" />
+        <div id="exPubResultsArea" style="max-height:180px;overflow-y:auto">${renderExPubResultsHtml()}</div>
+      </div>
+      <div class="subcard">
+        <div class="sec-head" style="margin-bottom:6px">
+          <b class="head-font" style="font-size:13px">Listado de Piezas (${cartItems.length})</b>
+          ${cartItems.length ? `<button type="button" class="btn btn-sec btn-xs" onclick="State.pubCart.clear();openPublicClientLinkModal()">Limpiar</button>` : ''}
+        </div>
+        ${
+          cartItems.length
+            ? cartItems
+                .map(
+                  (c: any) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)">
+          <div style="min-width:0"><b class="mono">${esc(c.code)}</b> · <span style="font-size:12px">${esc(c.desc)}</span></div>
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+            <button type="button" class="btn btn-sec btn-xs" data-code="${esc(c.code)}" onclick="updPublicCart(this.dataset.code,-1);openPublicClientLinkModal()">-</button>
+            <b style="padding:0 5px">${c.qty}</b>
+            <button type="button" class="btn btn-sec btn-xs" data-code="${esc(c.code)}" onclick="updPublicCart(this.dataset.code,1);openPublicClientLinkModal()">+</button>
+          </div>
+        </div>`,
+                )
+                .join('')
+            : `<div style="font-size:12px;color:var(--muted);margin-bottom:8px">Aún no has agregado piezas.</div>`
+        }
+        <div class="grid-2" style="margin:8px 0">
+          <input class="inp" placeholder="Tu Nombre" value="${esc(State.pubName)}" oninput="State.pubName=this.value;refreshPublicOrderPreview()" />
+          <input class="inp" placeholder="Teléfono" value="${esc(State.pubPhone)}" oninput="State.pubPhone=this.value;refreshPublicOrderPreview()" />
+        </div>
+        <textarea class="txa" placeholder="Comentarios opcionales..." oninput="State.pubComments=this.value;refreshPublicOrderPreview()" style="min-height:48px;margin-bottom:8px">${esc(State.pubComments)}</textarea>
+        <textarea id="pubOrderPreview" class="txa mono" readonly style="min-height:85px;margin-bottom:8px">${esc(orderText)}</textarea>
+        <button type="button" class="btn btn-green btn-sm" style="width:100%" onclick="if(!State.pubCart.size)toast('Agrega al menos una pieza');else shareViaSystemMenu(buildPublicOrderText(),'Solicitud de Refacciones',buildPublicOrderDoc())">📤 Compartir Pedido</button>
+      </div>
+    `);
+  }
+
   function renderExistencias() {
+    if (State.exSub !== 'CONSULTA' && State.exSub !== 'LOTE') State.exSub = 'CONSULTA';
     const actLbl = State.meta.exActStamp ? `ACT: ${State.meta.exActStamp}` : 'ACT: No Actualizado';
     const header = `
       <div class="legend-banner mod-banner-existencias">
         <div class="mod-banner-left">${modIconTile('existencias')}<div><b>Última carga (Existencias):</b> <span style="color:var(--muted)">${esc(State.meta.exMeta || '')}</span></div></div>
         <span class="badge b-info">${esc(actLbl)}</span>
       </div>
-      <div class="seg-tabs">
-        <button class="seg-tab ${State.exSub === 'CONSULTA' ? 'active' : ''}" onclick="State.exSub='CONSULTA';renderTabContent()">Consulta</button>
-        <button class="seg-tab ${State.exSub === 'EXPRESS' ? 'active' : ''}" onclick="State.exSub='EXPRESS';renderTabContent()">Consulta Express</button>
-        <button class="seg-tab ${State.exSub === 'LOTE' ? 'active' : ''}" onclick="State.exSub='LOTE';renderTabContent()">Por Lote (100)</button>
-        <button class="seg-tab ${State.exSub === 'PUBLICO' ? 'active' : ''}" onclick="State.exSub='PUBLICO';renderTabContent()">Link Clientes</button>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+        <div class="seg-tabs" style="flex:1;margin:0">
+          <button class="seg-tab ${State.exSub === 'CONSULTA' ? 'active' : ''}" onclick="State.exSub='CONSULTA';renderTabContent()">Consulta</button>
+          <button class="seg-tab ${State.exSub === 'LOTE' ? 'active' : ''}" onclick="State.exSub='LOTE';renderTabContent()">Por Lote (300)</button>
+        </div>
+        <details class="more-dd">
+          <summary>⋯ Más</summary>
+          <div class="more-dd-menu">
+            <button type="button" class="more-dd-item" onclick="this.closest('details').open=false;openPublicClientLinkModal()">🔗 Link Clientes (Público)</button>
+            <button type="button" class="more-dd-item" onclick="this.closest('details').open=false;downloadStandalonePublicHtml()">⬇️ Descargar HTML Offline</button>
+          </div>
+        </details>
       </div>`;
 
     if (State.exSub === 'CONSULTA') {
@@ -4015,8 +4164,8 @@ export function initMdSuite() {
         <div class="card">
           <label class="field-lbl">Cliente para cotización (A-Z)</label>
           <select class="sel" style="margin-bottom:8px" onchange="State.exSingleCli=this.value;updateExSingleResultsOnly()">${clientOptionsHtml(State.exSingleCli)}</select>
-          <label class="field-lbl">Descuento sobre precio de lista (%)</label>
-          <input class="inp" type="number" step="0.5" placeholder="0 (sin descuento)" value="${esc(State.exSingleDisc)}" oninput="State.exSingleDisc=this.value;updateExSingleResultsOnly()" style="margin-bottom:8px" />
+          <label class="field-lbl">Descuento sobre precio de lista (20% a 60%)</label>
+          ${renderExDiscountControlHtml('SINGLE', State.exSingleDisc)}
           <label class="field-lbl">Buscar código o descripción</label>
           <div class="row-gap">
             <input id="exSingleSearchInput" class="inp" type="search" placeholder="Ej. 01170111, balero, reten..." value="${esc(State.exSingleQ)}" oninput="State.exSingleQ=this.value;updateExSingleResultsOnly()" />
@@ -4031,147 +4180,81 @@ export function initMdSuite() {
       );
     }
 
-    if (State.exSub === 'EXPRESS') {
-      return (
-        header +
-        `<div class="split-2">
-        <div class="card cyan">
-          <div class="sec-head">
-            <h3 class="sec-title">Consulta Express</h3>
-            <span class="badge b-info">Solo disponibilidad</span>
-          </div>
-          <label class="field-lbl">Código de refacción</label>
-          <div class="row-gap" style="margin-bottom:8px">
-            <input id="exExpressSearchInput" class="inp mono" type="search" autocomplete="off" placeholder="Ej. 01170111" value="${esc(State.exExpressQ)}" oninput="State.exExpressQ=this.value;updateExExpressResultOnly()" />
-            <button type="button" class="btn btn-sec btn-sm" style="flex:0 0 auto;min-height:42px" onclick="clearExExpressSearch()" title="Limpiar código">✕</button>
-          </div>
-          <div style="font-size:12px;color:var(--muted)">Coloca un código para ver al instante código, descripción y estatus de disponibilidad sin cliente ni descuentos.</div>
+    const res = State.batchRes;
+    const resHtml = !res
+      ? `<div class="empty-box"><b>Pega hasta 300 códigos y pulsa Cotizar Lote</b><div style="font-size:12px;margin-top:4px">Soporta Código + Cantidad o Cantidad + Código (ej. 01170111 2, 5 x 01160508 o 3, 14151021)</div></div>`
+      : `
+        ${res.clientLabel ? `<div class="legend-banner"><b>Cliente cotizado:</b><span>${esc(res.clientLabel)}</span></div>` : ''}
+        <div class="kpi-row">
+          <div class="kpi-box" style="border-top-color:var(--green)"><div class="kpi-val" style="color:var(--green-text)">${res.avail.length}</div><div class="kpi-lbl">Disponibles</div></div>
+          <div class="kpi-box" style="border-top-color:var(--red)"><div class="kpi-val" style="color:var(--red-text)">${res.unavail.length}</div><div class="kpi-lbl">No disp.</div></div>
+          <div class="kpi-box"><div class="kpi-val" style="color:var(--primary)">${money(res.totalCot)}</div><div class="kpi-lbl">${res.discPct > 0 ? `Cotiz (-${res.discPct}%)` : 'Cotización'}</div></div>
         </div>
-        <div id="exExpressResultArea">${renderExExpressResultHtml()}</div>
-      </div>`
-      );
-    }
-
-    if (State.exSub === 'LOTE') {
-      const res = State.batchRes;
-      const resHtml = !res
-        ? `<div class="empty-box"><b>Pega un listado de códigos y pulsa Cotizar Lote</b><div style="font-size:12px;margin-top:4px">Soporta: 01170111 2, 01160508 x5 o 14151021, 3</div></div>`
-        : `
-          ${res.clientLabel ? `<div class="legend-banner"><b>Cliente cotizado:</b><span>${esc(res.clientLabel)}</span></div>` : ''}
-          <div class="kpi-row">
-            <div class="kpi-box" style="border-top-color:var(--green)"><div class="kpi-val" style="color:var(--green-text)">${res.avail.length}</div><div class="kpi-lbl">Disponibles</div></div>
-            <div class="kpi-box" style="border-top-color:var(--red)"><div class="kpi-val" style="color:var(--red-text)">${res.unavail.length}</div><div class="kpi-lbl">No disp.</div></div>
-            <div class="kpi-box"><div class="kpi-val" style="color:var(--primary)">${money(res.totalCot)}</div><div class="kpi-lbl">${res.discPct > 0 ? `Cotiz (-${res.discPct}%)` : 'Cotización'}</div></div>
-          </div>
-          <div class="card green">
-            <div class="sec-head"><h3 class="sec-title">Disponibles (${res.avail.length})</h3><span class="badge b-ok">Calculado s/ existencia</span></div>
-            ${
-              res.avail
-                .map((a: any) => {
-                  const av = getInventoryAvailability(a.stock);
-                  const badgeCls = av.isLastOne ? 'b-orange' : av.isLimited || a.reqQty > a.stock ? 'b-warn' : 'b-ok';
-                  return `<div class="subcard ${av.subcardClass}">
-              <div style="display:flex;justify-content:space-between;gap:8px">
-                <div>
-                  <span class="mono" style="font-weight:800;color:var(--primary)">${esc(a.code)}</span>
-                  <span class="badge ${badgeCls}">${av.isLimited ? `DISP. LIMITADA (${a.stock})` : `Stock: ${a.stock}`} (Cot: ${a.billQty})</span>
-                  <div style="font-weight:700;font-size:13.5px;margin-top:3px">${esc(a.desc)}</div>
-                  <div style="font-size:11.5px;color:var(--muted)">Unit c/IVA: ${money(a.unitPrice)} × ${a.billQty}</div>
-                </div>
-                <div class="head-font" style="font-weight:800;font-size:18px">${money(a.subtotal)}</div>
-              </div>
-            </div>`;
-                })
-                .join('') || `<div style="font-size:12.5px;color:var(--muted)">Ningún código disponible.</div>`
-            }
-            ${res.avail.length ? `<button class="btn btn-sec btn-sm" style="width:100%" onclick="generateBatchPng()">🖼️ Generar Imagen de Cotización</button>` : ''}
-          </div>
+        <div class="card green">
+          <div class="sec-head"><h3 class="sec-title">Disponibles (${res.avail.length})</h3><span class="badge b-ok">Calculado s/ existencia</span></div>
           ${
-            res.unavail.length
-              ? `<div class="card amber">
-            <div class="sec-head"><h3 class="sec-title">No Disponibles / Faltantes (${res.unavail.length})</h3><span class="badge b-warn">Reporte p/ Correo</span></div>
-            ${res.unavail.map((u: any) => `<div class="subcard"><b class="mono" style="color:var(--primary)">${esc(u.code)}</b> · Cant: ${u.reqQty} · <span class="badge b-neutral">Stock: ${u.stock}</span><div style="font-size:12px;color:var(--muted)">${esc(u.desc)}</div></div>`).join('')}
-            <button class="btn btn-pri btn-sm" style="width:100%" onclick="openUnavailMailModal()">✉️ Preparar Correo de No Disponibles</button>
-          </div>`
-              : ''
-          }
-          <div class="card purple">
-            <div class="sec-head"><h3 class="sec-title">Listado Simple para Mí</h3><span class="badge b-purple">Código + Cantidad</span></div>
-            <textarea class="txa mono" readonly style="min-height:74px;margin-bottom:8px">${esc(res.mySimpleListText)}</textarea>
-            <div class="grid-2">
-              <button class="btn btn-sec btn-sm" onclick="copyText(State.batchRes.mySimpleListText,'Listado copiado')">📋 Copiar</button>
-              <button class="btn btn-purple btn-sm" onclick="shareViaSystemMenu(State.batchRes.mySimpleListText,'Listado Códigos',State.batchRes.mySimpleDoc)">📤 Compartir</button>
-            </div>
-          </div>
-          <div class="card cyan">
-            <div class="sec-head"><h3 class="sec-title">Listado Simple para Cliente</h3></div>
-            <textarea class="txa mono" readonly style="min-height:94px;margin-bottom:8px">${esc(res.simpleWaText)}</textarea>
-            <div class="grid-2">
-              <button class="btn btn-sec btn-sm" onclick="copyText(State.batchRes.simpleWaText,'Listado simple copiado')">📋 Copiar Listado</button>
-              <button class="btn btn-green btn-sm" onclick="shareViaSystemMenu(State.batchRes.simpleWaText,'Cotización · Refacciones MD',State.batchRes.clientDoc)">📤 Compartir</button>
+            res.avail
+              .map((a: any) => {
+                const av = getInventoryAvailability(a.stock);
+                const badgeCls = av.isLastOne ? 'b-orange' : av.isLimited || a.reqQty > a.stock ? 'b-warn' : 'b-ok';
+                return `<div class="subcard ${av.subcardClass}">
+            <div style="display:flex;justify-content:space-between;gap:8px">
+              <div>
+                <span class="mono" style="font-weight:800;color:var(--primary)">${esc(a.code)}</span>
+                <span class="badge ${badgeCls}">${av.isLimited ? `DISP. LIMITADA (${a.stock})` : `Stock: ${a.stock}`} (Cot: ${a.billQty})</span>
+                <div style="font-weight:700;font-size:13.5px;margin-top:3px">${esc(a.desc)}</div>
+                <div style="font-size:11.5px;color:var(--muted)">Unit c/IVA: ${money(a.unitPrice)} × ${a.billQty}</div>
+              </div>
+              <div class="head-font" style="font-weight:800;font-size:18px">${money(a.subtotal)}</div>
             </div>
           </div>`;
-
-      return (
-        header +
-        `<div class="split-2">
-        <div class="card">
-          <label class="field-lbl">Cliente para cotización (A-Z)</label>
-          <select class="sel" style="margin-bottom:8px" onchange="State.exBatchCli=this.value">${clientOptionsHtml(State.exBatchCli)}</select>
-          <label class="field-lbl">Descuento sobre precio de lista (%)</label>
-          <input class="inp" type="number" placeholder="0 (sin descuento)" value="${esc(State.exBatchDisc)}" oninput="State.exBatchDisc=this.value" style="margin-bottom:8px" />
-          <label class="field-lbl">Pega hasta 100 códigos</label>
-          <textarea class="txa mono" placeholder="01170111 2&#10;01160508 x5" oninput="State.exBatchText=this.value" style="margin-bottom:10px">${esc(State.exBatchText)}</textarea>
+              })
+              .join('') || `<div style="font-size:12.5px;color:var(--muted)">Ningún código disponible.</div>`
+          }
+          ${res.avail.length ? `<button class="btn btn-sec btn-sm" style="width:100%" onclick="generateBatchPng()">🖼️ Generar Imagen de Cotización</button>` : ''}
+        </div>
+        ${
+          res.unavail.length
+            ? `<div class="card amber">
+          <div class="sec-head"><h3 class="sec-title">No Disponibles / Faltantes (${res.unavail.length})</h3><span class="badge b-warn">Reporte p/ Correo</span></div>
+          ${res.unavail.map((u: any) => `<div class="subcard"><b class="mono" style="color:var(--primary)">${esc(u.code)}</b> · Cant: ${u.reqQty} · <span class="badge b-neutral">Stock: ${u.stock}</span><div style="font-size:12px;color:var(--muted)">${esc(u.desc)}</div></div>`).join('')}
+          <button class="btn btn-pri btn-sm" style="width:100%" onclick="openUnavailMailModal()">✉️ Preparar Correo de No Disponibles</button>
+        </div>`
+            : ''
+        }
+        <div class="card purple">
+          <div class="sec-head"><h3 class="sec-title">Listado Simple para Mí</h3><span class="badge b-purple">Código + Cantidad</span></div>
+          <textarea class="txa mono" readonly style="min-height:74px;margin-bottom:8px">${esc(res.mySimpleListText)}</textarea>
           <div class="grid-2">
-            <button class="btn btn-pri" onclick="processBatchQuote()">Cotizar Lote</button>
-            <button class="btn btn-sec" onclick="State.exBatchText='';State.batchRes=null;renderTabContent()">Limpiar</button>
+            <button class="btn btn-sec btn-sm" onclick="copyText(State.batchRes.mySimpleListText,'Listado copiado')">📋 Copiar</button>
+            <button class="btn btn-purple btn-sm" onclick="shareViaSystemMenu(State.batchRes.mySimpleListText,'Listado Códigos',State.batchRes.mySimpleDoc)">📤 Compartir</button>
           </div>
         </div>
-        <div>${resHtml}</div>
-      </div>`
-      );
-    }
+        <div class="card cyan">
+          <div class="sec-head"><h3 class="sec-title">Listado Simple para Cliente</h3></div>
+          <textarea class="txa mono" readonly style="min-height:94px;margin-bottom:8px">${esc(res.simpleWaText)}</textarea>
+          <div class="grid-2">
+            <button class="btn btn-sec btn-sm" onclick="copyText(State.batchRes.simpleWaText,'Listado simple copiado')">📋 Copiar Listado</button>
+            <button class="btn btn-green btn-sm" onclick="shareViaSystemMenu(State.batchRes.simpleWaText,'Cotización · Refacciones MD',State.batchRes.clientDoc)">📤 Compartir</button>
+          </div>
+        </div>`;
 
-    const cartItems = Array.from(State.pubCart.values()) as any[];
-    const orderText = buildPublicOrderText();
     return (
       header +
-      `<div class="split-50">
-      <div>
-        <div class="card cyan">
-          <div class="sec-head"><h3 class="sec-title">Catálogo Público (Sin Precios / Stock)</h3><span class="badge b-info">Link Clientes</span></div>
-          <p style="font-size:12px;color:var(--muted);margin:0 0 8px 0">Exporta un HTML offline para que tus clientes armen su pedido y compartan en Imagen HD, PDF, Excel o WhatsApp.</p>
-          <button class="btn btn-pri btn-sm" style="width:100%;margin-bottom:10px" onclick="downloadStandalonePublicHtml()">⬇️ Descargar HTML Público Offline</button>
-          <input class="inp" type="search" placeholder="Buscar código o descripción..." value="${esc(State.pubQ)}" oninput="State.pubQ=this.value;updateExPubResultsOnly()" />
+      `<div class="split-2">
+      <div class="card">
+        <label class="field-lbl">Cliente para cotización (A-Z)</label>
+        <select class="sel" style="margin-bottom:8px" onchange="State.exBatchCli=this.value">${clientOptionsHtml(State.exBatchCli)}</select>
+        <label class="field-lbl">Descuento sobre precio de lista (20% a 60%)</label>
+        ${renderExDiscountControlHtml('BATCH', State.exBatchDisc)}
+        <label class="field-lbl">Pega hasta 300 códigos (Código + Cant. o Cant. + Código)</label>
+        <textarea class="txa mono" placeholder="01170111 2&#10;5 x 01160508&#10;3 14151021" oninput="State.exBatchText=this.value" style="margin-bottom:10px">${esc(State.exBatchText)}</textarea>
+        <div class="grid-2">
+          <button class="btn btn-pri" onclick="processBatchQuote()">Cotizar Lote</button>
+          <button class="btn btn-sec" onclick="State.exBatchText='';State.batchRes=null;renderTabContent()">Limpiar</button>
         </div>
-        <div id="exPubResultsArea">${renderExPubResultsHtml()}</div>
       </div>
-      <div class="card green">
-        <div class="sec-head"><h3 class="sec-title">Listado de Piezas (${cartItems.length})</h3><button class="btn btn-sec btn-sm" onclick="State.pubCart.clear();renderTabContent()">Limpiar</button></div>
-        ${
-          cartItems.length
-            ? cartItems
-                .map(
-                  (c: any) => `<div class="subcard ${c.isLastOne ? 'orange' : ''}" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <div><b class="mono">${esc(c.code)}</b> · ${esc(c.desc)}<div style="font-size:11.5px;color:var(--muted)">${c.statusLabel || (c.available ? 'Disponible' : 'No disponible por el momento')}</div></div>
-          <div style="display:flex;align-items:center;gap:4px">
-            <button class="btn btn-sec btn-sm" data-code="${esc(c.code)}" onclick="updPublicCart(this.dataset.code,-1)">-</button>
-            <b style="padding:0 6px">${c.qty}</b>
-            <button class="btn btn-sec btn-sm" data-code="${esc(c.code)}" onclick="updPublicCart(this.dataset.code,1)">+</button>
-          </div>
-        </div>`,
-                )
-                .join('')
-            : `<div style="font-size:12.5px;color:var(--muted);margin-bottom:8px">Aún no has agregado piezas.</div>`
-        }
-        <div class="grid-2" style="margin-bottom:8px">
-          <input class="inp" placeholder="Tu Nombre" value="${esc(State.pubName)}" oninput="State.pubName=this.value;refreshPublicOrderPreview()" />
-          <input class="inp" placeholder="Teléfono" value="${esc(State.pubPhone)}" oninput="State.pubPhone=this.value;refreshPublicOrderPreview()" />
-        </div>
-        <textarea class="txa" placeholder="Comentarios opcionales..." oninput="State.pubComments=this.value;refreshPublicOrderPreview()" style="min-height:56px;margin-bottom:8px">${esc(State.pubComments)}</textarea>
-        <textarea id="pubOrderPreview" class="txa mono" readonly style="min-height:105px;margin-bottom:8px">${esc(orderText)}</textarea>
-        <button class="btn btn-green" style="width:100%" onclick="if(!State.pubCart.size)toast('Agrega al menos una pieza');else shareViaSystemMenu(buildPublicOrderText(),'Solicitud de Refacciones',buildPublicOrderDoc())">📤 Compartir Pedido</button>
-      </div>
+      <div>${resHtml}</div>
     </div>`
     );
   }
@@ -4666,34 +4749,75 @@ export function initMdSuite() {
     else debounceUi('exPubSearch', run, 110);
   }
 
+  function parseBatchLine(line: string, invMap: Map<string, any>): {code: string; qty: number} | null {
+    const clean = String(line || '').replace(/[,;\t]+/g, ' ').trim();
+    if (!clean) return null;
+    // Match "A x B" / "A * B"
+    const mx = clean.match(/^([A-Za-z0-9\-]+)\s*[xX*]\s*([A-Za-z0-9\-]+)$/);
+    // Match "A B"
+    const parts = mx ? [mx[1], mx[2]] : clean.split(/\s+/).filter(Boolean);
+    if (parts.length === 1) {
+      return {code: parts[0].toUpperCase(), qty: 1};
+    }
+    const a = parts[0];
+    const b = parts[1];
+    const aU = a.toUpperCase();
+    const bU = b.toUpperCase();
+    const aIsInt = /^\d+$/.test(a);
+    const bIsInt = /^\d+$/.test(b);
+
+    // 1) Exact match against inventory catalog disambiguates immediately
+    const aInInv = invMap.has(aU);
+    const bInInv = invMap.has(bU);
+    if (bInInv && !aInInv && aIsInt) {
+      return {code: bU, qty: Math.max(1, parseInt(a, 10) || 1)};
+    }
+    if (aInInv && !bInInv && bIsInt) {
+      return {code: aU, qty: Math.max(1, parseInt(b, 10) || 1)};
+    }
+
+    // 2) If only one token is purely numeric, that token is the quantity
+    if (aIsInt && !bIsInt) {
+      return {code: bU, qty: Math.max(1, parseInt(a, 10) || 1)};
+    }
+    if (bIsInt && !aIsInt) {
+      return {code: aU, qty: Math.max(1, parseInt(b, 10) || 1)};
+    }
+
+    // 3) Both tokens are pure digits (e.g. "5 01170111" vs "01170111 5")
+    if (aIsInt && bIsInt) {
+      const aLooksQty = a.length <= 3 && !a.startsWith('0') && b.length >= 5;
+      const bLooksQty = b.length <= 3 && !b.startsWith('0') && a.length >= 5;
+      if (aLooksQty && !bLooksQty) {
+        return {code: bU, qty: Math.max(1, parseInt(a, 10) || 1)};
+      }
+      return {code: aU, qty: Math.max(1, parseInt(b, 10) || 1)};
+    }
+
+    return {code: aU, qty: 1};
+  }
+
   function processBatchQuote(silent = false) {
-    const lines = State.exBatchText.split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean).slice(0, 100);
+    const allLines = State.exBatchText.split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean);
+    const truncated = allLines.length > 300;
+    const lines = allLines.slice(0, 300);
     if (!lines.length) {
       if (!silent) toast('Pega al menos un código');
       return;
     }
-    const disc = Math.min(100, Math.max(0, numVal(State.exBatchDisc)));
+    const disc = Math.min(60, Math.max(0, numVal(State.exBatchDisc)));
     const discFactor = (100 - disc) / 100;
     const invMap = new Map(State.inventory.map((i: any) => [i.code.toUpperCase(), i]));
     const cli = State.clients.find((c: any) => c.code === State.exBatchCli);
     const cliLbl = cli ? `${cli.code} - ${cli.name}` : '';
     const agg = new Map<string, number>();
     for (const line of lines) {
-      const clean = line.replace(/[,;\t]+/g, ' ').trim();
-      const mx = clean.match(/^([A-Za-z0-9\-]+)\s*[xX*]\s*(\d+)$/);
-      const msp = clean.match(/^([A-Za-z0-9\-]+)\s+(\d+)$/);
-      let code: string;
-      let qty = 1;
-      if (mx) {
-        code = mx[1].toUpperCase();
-        qty = Math.max(1, parseInt(mx[2], 10) || 1);
-      } else if (msp) {
-        code = msp[1].toUpperCase();
-        qty = Math.max(1, parseInt(msp[2], 10) || 1);
-      } else {
-        code = clean.split(/\s+/)[0].toUpperCase();
-      }
-      agg.set(code, (agg.get(code) || 0) + qty);
+      const parsed = parseBatchLine(line, invMap);
+      if (!parsed || !parsed.code) continue;
+      agg.set(parsed.code, (agg.get(parsed.code) || 0) + parsed.qty);
+    }
+    if (truncated && !silent) {
+      toast('Límite de 300 códigos: se procesaron los primeros 300 del listado', 3500);
     }
     const avail: any[] = [];
     const unavail: any[] = [];
@@ -5678,6 +5802,9 @@ async function copyTxt(){
       );
     }
 
+    if (State.mailSourceMode !== 'CLIENT' && State.mailSourceMode !== 'MANUAL') {
+      State.mailSourceMode = 'CLIENT';
+    }
     const hasPaste = !!String(State.mailPaste || '').trim();
     const selSummaryBar = `<div id="mailSummaryBarArea">${renderMailSummaryBarHtml()}</div>`;
 
@@ -5688,22 +5815,6 @@ async function copyTxt(){
         <select class="sel" style="margin-bottom:8px" onchange="State.mailFilterCli=this.value;preserveScrollRender()">${clientOptionsHtml(State.mailFilterCli, '-- Selecciona un cliente --', '')}</select>
         ${selSummaryBar}
         ${renderMailClientPickHtml()}`;
-    } else if (State.mailSourceMode === 'DOCS') {
-      mailSourcePanel = `
-        <div class="grid-2" style="margin-bottom:8px">
-          <div>
-            <label class="field-lbl">Buscar entrega(s) / cliente</label>
-            <input id="mailDocSearchInput" class="inp" type="search" placeholder="Nº doc, ref. o cliente (coma para varios)" value="${esc(State.mailDocQuery)}" oninput="State.mailDocQuery=this.value;updateMailDocSearchOnly()" />
-          </div>
-          <div>
-            <label class="field-lbl">Serie</label>
-            <select class="sel" onchange="State.mailDocSerie=this.value;updateMailDocSearchOnly()">
-              ${['ALL', 'ENTREFAC', 'ENTREGA', 'ENTKTM'].map((s) => `<option value="${s}" ${State.mailDocSerie === s ? 'selected' : ''}>${s === 'ALL' ? 'Todas' : s}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-        ${selSummaryBar}
-        <div id="mailDocPickArea">${renderMailDocPickHtml()}</div>`;
     } else {
       mailSourcePanel = `
         <div class="md-outlined-field ${hasPaste ? 'has-val' : ''}">
@@ -5725,12 +5836,11 @@ async function copyTxt(){
           <span class="badge b-info">Sin Fecha vencimiento</span>
         </div>
         <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px 0;line-height:1.4">
-          Filtra del listado de cobranza por cliente o entregas para llenar y generar la tabla automáticamente, o usa selección manual desde Excel.
+          Filtra del listado de cobranza por cliente o usa selección manual desde Excel. Al enviar o compartir se limpia automáticamente.
         </p>
         <label class="field-lbl">Origen de filas</label>
         <div class="seg-tabs" style="margin-bottom:10px">
           <button type="button" class="seg-tab ${State.mailSourceMode === 'CLIENT' ? 'active' : ''}" onclick="State.mailSourceMode='CLIENT';preserveScrollRender()">Por Cliente</button>
-          <button type="button" class="seg-tab ${State.mailSourceMode === 'DOCS' ? 'active' : ''}" onclick="State.mailSourceMode='DOCS';preserveScrollRender()">Por Entregas</button>
           <button type="button" class="seg-tab ${State.mailSourceMode === 'MANUAL' ? 'active' : ''}" onclick="State.mailSourceMode='MANUAL';preserveScrollRender()">Selección Manual</button>
         </div>
         <label class="field-lbl">Modalidad de pago</label>
@@ -6246,11 +6356,12 @@ async function copyTxt(){
     });
     syncMailFromSelectedKeys(scope === 'DOCS');
   }
-  function clearMailSelection() {
+  function clearMailSelection(silent = false) {
     State.mailSelectedKeys.clear();
+    State.mailFilterCli = '';
     State.mailPaste = '';
     State.mailRes = null;
-    preserveScrollRender();
+    if (!silent) preserveScrollRender();
   }
   function updateMailDocSearchOnly() {
     debounceUi('mailDocSearch', () => {
@@ -6685,7 +6796,8 @@ async function copyTxt(){
   }
   async function copyHtmlTable(plain: string, html: string) {
     const copied = await copyRichHtmlToClipboard(html, plain);
-    if (copied === 'html') return toast('Tabla HTML copiada con formato — pégala en tu correo');
+    if (State.mailRes) clearMailSelection();
+    if (copied === 'html') return toast('Tabla HTML copiada y formulario limpiado');
     copyText(plain, 'Tabla copiada al portapapeles');
   }
   function buildOutlookSubject(mr: any) {
@@ -8074,7 +8186,7 @@ async function copyTxt(){
         </div>
       </div>
       <div class="grid-2" style="margin-bottom:10px">
-        <button type="button" class="btn btn-sec btn-sm" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
+        <button type="button" class="btn btn-sync btn-sm" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Sincronizar'}</button>
         <button type="button" class="btn btn-pri btn-sm" onclick="copyOverdueFinanceFollowUp()" ${overdueList.length ? '' : 'disabled'}>📋 Copiar seguimiento (+24h)</button>
       </div>
       <div class="chip-scroll" style="margin-bottom:8px">
@@ -8124,6 +8236,7 @@ async function copyTxt(){
       webTarget,
       feedbackToast: toast,
     });
+    if (State.mailRes) clearMailSelection();
   }
   async function sendMailTableToOutlook(customMailRes?: any) {
     const mr = customMailRes || State.mailRes;
@@ -8199,6 +8312,7 @@ async function copyTxt(){
     }
     closeModal();
     await sendMailTableImageToOutlook(mr);
+    if (State.mailRes) clearMailSelection();
   }
   async function sendMailTableImageToOutlook(customMailRes?: any) {
     const mr = customMailRes || State.mailRes;
@@ -8265,6 +8379,7 @@ async function copyTxt(){
     ];
     xlsxLib.utils.book_append_sheet(wb, xlsxLib.utils.aoa_to_sheet(sheetRows), 'TablaCorreo');
     await saveWorkbookXlsx(wb, `${buildDocFilename('COB', 'CORREO')}.xlsx`, xlsxLib);
+    if (State.mailRes) clearMailSelection();
   }
 
   /* ============================================================================
@@ -8481,7 +8596,7 @@ async function copyTxt(){
         </div>
       </div>
       <div class="grid-2" style="margin-bottom:10px">
-        <button type="button" class="btn btn-sec btn-sm" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Nube'}</button>
+        <button type="button" class="btn btn-sync btn-sm" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Sincronizar'}</button>
         <button type="button" class="btn btn-pri btn-sm" onclick="copyPendingGuidesFollowUp()" ${followableCount ? '' : 'disabled'}>📋 Copiar seguimiento (${followableCount})</button>
       </div>
       <div class="chip-scroll" style="margin-bottom:8px">
@@ -8569,20 +8684,32 @@ async function copyTxt(){
             .join('');
 
     const envFiltersCollapsed = window.innerWidth < 720 && !!State.envApplied && !State.envFiltersOpen;
+    const envDelivQ = String(State.envDeliveryQ || '').trim();
+    const envCliSel = String(State.envClient || '').trim();
     const envPeriodSummary =
       State.envPeriod === 'ALL'
         ? 'Todas las fechas'
         : State.envPeriod === 'MONTH'
           ? State.envMonth || currentYM()
           : formatDMY(State.envDate);
+    const envSummaryText = envDelivQ
+      ? `Entrega/Guía "${envDelivQ}" (base completa)`
+      : `${envPeriodSummary} · ${State.envCarrier === 'ALL' ? 'Todas' : State.envCarrier}${envCliSel ? ` · ${envCliSel}` : ''}`;
     const envFilterPanelHtml = envFiltersCollapsed
       ? `<div class="filter-summary-bar">
           <div style="min-width:0;flex:1">
-            <b>🔎 Filtro activo:</b> ${esc(envPeriodSummary)} · ${esc(State.envCarrier === 'ALL' ? 'Todas' : State.envCarrier)}${State.envSearch ? ` · "${esc(State.envSearch)}"` : ''}
+            <b>🔎 Filtro activo:</b> ${esc(envSummaryText)}
           </div>
           <button type="button" class="btn btn-sec btn-xs" onclick="State.envFiltersOpen=true;renderTabContent()">Editar filtros</button>
         </div>`
       : `<div class="card cyan">
+          <label class="field-lbl">Buscar por Nº de entrega o guía <span style="font-weight:500;color:var(--muted)">(prioritario · toda la base)</span></label>
+          <div class="row-gap" style="margin-bottom:8px">
+            <input class="inp mono" type="search" placeholder="Ej. 900101, E-900101 o Nº guía..." value="${esc(envDelivQ)}" oninput="State.envDeliveryQ=this.value" onkeydown="if(event.key==='Enter')applyEnvFilter()" />
+            ${envDelivQ ? `<button type="button" class="btn btn-sec btn-sm" style="flex:0 0 auto;min-height:42px" onclick="State.envDeliveryQ='';applyEnvFilter()" title="Limpiar entrega">✕</button>` : ''}
+          </div>
+          <label class="field-lbl">Cliente asignado (A-Z)</label>
+          <select class="sel" style="margin-bottom:8px" onchange="State.envClient=this.value">${clientOptionsHtml(envCliSel, '-- Todos mis clientes --', '')}</select>
           <div class="seg-tabs">
             <button class="seg-tab ${State.envPeriod === 'ALL' ? 'active' : ''}" onclick="State.envPeriod='ALL';renderTabContent()">TODO</button>
             <button class="seg-tab ${State.envPeriod === 'DAY' ? 'active' : ''}" onclick="State.envPeriod='DAY';State.envDate=todayISO();renderTabContent()">POR DÍA</button>
@@ -8591,11 +8718,9 @@ async function copyTxt(){
           ${State.envPeriod === 'DAY' ? `<input class="inp" type="date" style="margin-bottom:8px" value="${esc(State.envDate)}" onchange="State.envDate=this.value||todayISO()"/>` : ''}
           ${State.envPeriod === 'MONTH' ? `<input class="inp" type="month" style="margin-bottom:8px" value="${esc(State.envMonth)}" onchange="State.envMonth=this.value||currentYM()"/>` : ''}
           <label class="field-lbl">Paquetería</label>
-          <select class="sel" style="margin-bottom:8px" onchange="State.envCarrier=this.value">
+          <select class="sel" style="margin-bottom:10px" onchange="State.envCarrier=this.value">
             ${carriers.map((c) => `<option value="${esc(c)}" ${State.envCarrier === c ? 'selected' : ''}>${c === 'ALL' ? 'Todas' : esc(c)}</option>`).join('')}
           </select>
-          <label class="field-lbl">Buscar cliente o guía</label>
-          <input class="inp" placeholder="Código, nombre, razón social o guía..." style="margin-bottom:10px" value="${esc(State.envSearch)}" oninput="State.envSearch=this.value" onkeydown="if(event.key==='Enter')applyEnvFilter()" />
           <button class="btn btn-pri" style="width:100%" onclick="applyEnvFilter()">Aplicar Filtro</button>
         </div>`;
 
@@ -8619,7 +8744,9 @@ async function copyTxt(){
   function applyEnvFilter(silent = false) {
     if (!silent) State.envFiltersOpen = false;
     const cMap = new Map<string, string>(State.clients.map((c: any) => [c.code.toUpperCase(), c.name]));
-    const q = norm(State.envSearch);
+    const delivQ = norm(State.envDeliveryQ || '');
+    const delivDigits = delivQ.replace(/[^a-z0-9]/g, '');
+    const selCli = String(State.envClient || '').trim().toUpperCase();
     const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
     const maxDate = State.shipments.reduce((m: string, s: any) => {
       const sd = excelDateToISO(s.shipDate);
@@ -8635,16 +8762,21 @@ async function copyTxt(){
     }
 
     const filtered = State.shipments.filter((r: any) => {
+      // Búsqueda prioritaria por Nº de entrega / guía en TODA la base (sin limitar a clientes asignados ni periodo)
+      if (delivQ) {
+        const hay = norm(`${r.deliveryRef || ''} ${r.reference || ''} ${r.guide || ''} ${r.tracking || ''}`);
+        const hayCompact = hay.replace(/[^a-z0-9]/g, '');
+        if (!hay.includes(delivQ) && !(delivDigits && hayCompact.includes(delivDigits))) return false;
+        if (State.envCarrier !== 'ALL' && r.carrier !== State.envCarrier) return false;
+        return true;
+      }
       if (!cMap.has(r.clientCode)) return false;
+      if (selCli && String(r.clientCode || '').toUpperCase() !== selCli) return false;
       const shipIso = excelDateToISO(r.shipDate);
       if (ISO_DATE_RE.test(shipIso) && shipIso < cutoffDt) return false;
       if (State.envCarrier !== 'ALL' && r.carrier !== State.envCarrier) return false;
       if (State.envPeriod === 'DAY' && State.envDate && shipIso !== State.envDate) return false;
       if (State.envPeriod === 'MONTH' && State.envMonth && !shipIso.startsWith(State.envMonth)) return false;
-      if (q) {
-        const hay = norm(`${r.clientCode} ${cMap.get(r.clientCode) || r.clientName} ${r.guide} ${r.tracking} ${r.deliveryRef || ''} ${r.reference} ${r.destReason || ''} ${r.recipient || ''}`);
-        if (!hay.includes(q)) return false;
-      }
       return true;
     });
 
@@ -9913,7 +10045,9 @@ async function copyTxt(){
     State.envSub = 'BUSQUEDA';
     State.envPeriod = 'ALL';
     State.envCarrier = 'ALL';
-    State.envSearch = clean;
+    State.envClient = clean;
+    State.envDeliveryQ = '';
+    State.envSearch = '';
     renderNavigation();
     applyEnvFilter();
     const tc = document.getElementById('tabContent');
@@ -10441,8 +10575,8 @@ async function copyTxt(){
               ${State.meta.driveLastSync ? `Última sinc.: ${esc(State.meta.driveLastSync)}` : 'Sin sincronizaciones aún.'}
               ${State.meta.autoSync9amStamp ? ` · Auto 9 a.m.: ${esc(State.meta.autoSync9amStamp)}` : ' · Se sincroniza automáticamente de lunes a viernes a partir de las 9:00 a.m.'}
             </div>
-            <button class="btn btn-pri btn-sm" style="width:100%" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>
-              ${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Nube'}
+            <button class="btn btn-sync btn-sm" style="width:100%" onclick="syncFromDrive(false)" ${isDriveSyncing ? 'disabled' : ''}>
+              ${isDriveSyncing ? '⏳ Sincronizando...' : '↻ Sincronizar'}
             </button>
           </div>
           ${(() => {
@@ -11775,6 +11909,8 @@ async function copyTxt(){
     shareCobAllList,
     shareEnvGroup,
     exportJornadaPdfHd,
+    setExDiscount,
+    openPublicClientLinkModal,
     addCobExtraSheet,
     exportCobConcentradoXlsx,
     openCobMailTableModal,
@@ -12392,6 +12528,7 @@ async function copyTxt(){
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') saveWorkspaceSnapshotNow();
     else if (document.visibilityState === 'visible') {
+      maybeExpireTransientCacheOnReturn();
       showPendingMorningSyncNotice();
       void maybeRunScheduledMorningSync();
       maybeRunScheduledReminders();
@@ -12407,6 +12544,7 @@ async function copyTxt(){
   });
   document.addEventListener('resume', () => {
     syncDefaultDates(false);
+    maybeExpireTransientCacheOnReturn();
     void applyPendingWidgetNavigation();
     syncAndroidWidget();
     showPendingMorningSyncNotice();
